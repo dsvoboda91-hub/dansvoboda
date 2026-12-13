@@ -296,9 +296,8 @@ html[data-theme="light"] .donut:before{background:linear-gradient(145deg,#ffffff
 #crypto .toolbar input{min-width:170px;flex:1}
 #crypto .crypto-date-filter{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
 #crypto .crypto-date-filter input{min-width:132px;flex:0;padding:8px}
-#crypto .crypto-other-toggle{cursor:pointer;background:var(--soft);font-weight:650}
-#crypto .crypto-other-toggle td:first-child{border-left:3px solid var(--accent)}
-#crypto .crypto-other-detail{background:var(--soft)}
+#crypto .crypto-other-toggle{cursor:pointer}
+#crypto .crypto-other-detail{background:transparent}
 #crypto .crypto-other-detail td{font-size:12px}
 @media(max-width:700px){#crypto .panelhead{display:flex;flex-direction:column}#crypto .panelhead .actions{justify-content:flex-start;width:100%}#crypto .cards{grid-template-columns:repeat(2,minmax(0,1fr))}#crypto .toolbar{display:grid;grid-template-columns:1fr 1fr}#crypto .toolbar input{grid-column:1/-1;width:100%;min-width:0}#crypto .crypto-date-filter{justify-content:space-between}#crypto .crypto-date-filter input{min-width:0;width:100%}}
 
@@ -429,11 +428,7 @@ table.compact th{padding:9px 12px}
 #cryptoHoldings th,#cryptoTable th{background:transparent}
 #cryptoHoldings td{padding:11px 12px;vertical-align:middle}
 #cryptoHoldings td b,#cryptoTable td b{font-weight:700}
-#crypto .crypto-other-toggle{background:color-mix(in srgb,var(--blue) 6%,transparent)}
-#crypto .crypto-other-toggle:hover{background:color-mix(in srgb,var(--blue) 11%,transparent)}
-#crypto .crypto-other-toggle td:first-child{border-left:3px solid var(--accent)}
 #crypto .crypto-other-detail td:first-child{padding-left:26px}
-#crypto .crypto-other-detail{background:color-mix(in srgb,var(--blue) 3%,transparent)}
 .cx-closed{opacity:.7}
 @media(max-width:760px){.cx-hero{grid-template-columns:1fr;padding:18px}}
 @media(max-width:700px){#crypto .crypto-date-filter{min-width:0}#crypto .crypto-date-filter input{min-width:0;width:100%}#crypto .toolbar select{min-width:0;width:100%}}
@@ -3702,6 +3697,7 @@ let impState=null,impBroker='IBKR',impUid=0;
 
 // --- pomocné funkce ---
 function impDecode(buf){
+  try{const u=new Uint8Array(buf);if(u.length>2&&u[0]===0xFF&&u[1]===0xFE)return new TextDecoder('utf-16le').decode(buf);if(u.length>2&&u[0]===0xFE&&u[1]===0xFF)return new TextDecoder('utf-16be').decode(buf);}catch(e){}
   try{return new TextDecoder('utf-8',{fatal:true}).decode(buf);}catch(e){}
   try{return new TextDecoder('windows-1250').decode(buf);}catch(e){}
   return new TextDecoder().decode(buf);
@@ -3732,7 +3728,7 @@ const impR=(n,d=6)=>Math.round((Number(n)||0)*10**d)/10**d;
 function impDetect(text){
   const s=String(text||'').slice(0,8000);
   if(isCoinbaseCSV(s))return 'COINBASE';
-  if(/Transaction History,Header/.test(s)||/^\uFEFF?Statement,Header/m.test(s))return 'IBKR';
+  if(/Transaction History"?\s*[,;]\s*"?Header/i.test(s))return 'IBKR';
   if(/Action,Time \(UTC\)/.test(s))return 'T212';
   if(/Datum obchodu/.test(s)&&/Text FIO/.test(s))return 'FIO';
   const first=(s.split(/\r?\n/)[0]||'').toLowerCase();
@@ -3858,30 +3854,51 @@ function impCommitCrypto(sel){
   render();updateCryptoPrices(false);loadHistoricalData(false);
 }
 // ---------- parsery s podporou dividend ----------
+function impNumUS(v){ // IB používá tečku jako desetinnou a čárku jako oddělovač tisíců
+  const t=String(v??'').replace(/[\s\u00a0,]/g,'');
+  if(!t||t==='-'||t==='--')return null;
+  const n=parseFloat(t);return Number.isFinite(n)?n:null;
+}
 function impParseIBKR(text){
-  const R=impRows(text,',');
-  const hi=R.findIndex(r=>r.c[0]==='Transaction History'&&r.c[1]==='Header');
-  if(hi<0)return null;
+  let R=impRows(text,',').map(r=>({n:r.n,c:r.c.map((x,i)=>String(x??'').replace(/^\uFEFF/,'').trim())}));
+  // některé exporty (např. po otevření v Excelu) mají středník
+  if(R.length&&R.slice(0,15).every(r=>r.c.length<=2)&&/;/.test(String(text).slice(0,3000)))
+    R=impRows(text,';').map(r=>({n:r.n,c:r.c.map(x=>String(x??'').replace(/^\uFEFF/,'').trim())}));
+  const lc=x=>String(x||'').toLowerCase();
   let base='USD';
-  for(const r of R){if(r.c[0]==='Summary'&&r.c[1]==='Data'&&String(r.c[2]).trim()==='Base Currency'){base=String(r.c[3]||'USD').trim().toUpperCase();break;}}
+  for(const r of R){if(lc(r.c[0])==='summary'&&lc(r.c[1])==='data'&&lc(r.c[2])==='base currency'){base=String(r.c[3]||'USD').toUpperCase();break;}}
+  return impParseIBKRHistory(R,base);
+}
+// --- Transaction History (sekce „Transaction History“, případně samotná tabulka bez sekce) ---
+function impParseIBKRHistory(R,base){
+  const lc=x=>String(x||'').toLowerCase();
+  let hi=R.findIndex(r=>lc(r.c[0])==='transaction history'&&lc(r.c[1])==='header');
+  let sectioned=hi>=0;
+  if(hi<0)hi=R.findIndex(r=>{const k=r.c.map(lc);return k.includes('transaction type')&&k.includes('symbol')&&k.includes('date');});
+  if(hi<0)return null;
   const h=impHead(R[hi].c),out={rows:[],divs:[],skipped:[],total:0};
-  const REASONS={'Forex Trade Component':'Měnová konverze (FX)','Deposit':'Vklad hotovosti','Withdrawal':'Výběr hotovosti','Other Fee':'Poplatek za služby','Sales Tax':'DPH z poplatku','Adjustment':'Úprava účtu (FX P&L)'};
+  const need=['date','transaction type','symbol','quantity','price'];
+  if(need.some(k=>h[k]==null))return null;
+  const REASONS={'Forex Trade Component':'Měnová konverze (FX)','Deposit':'Vklad hotovosti','Withdrawal':'Výběr hotovosti','Other Fee':'Poplatek za služby','Sales Tax':'DPH z poplatku','Adjustment':'Úprava účtu (FX P&L)','Credit Interest':'Úrok z hotovosti','Debit Interest':'Úrok z debetu','Electronic Fund Transfer':'Vklad / výběr hotovosti'};
   const divRows=[],taxRows=[];
   for(let k=hi+1;k<R.length;k++){
     const {n,c}=R[k];
-    if(c[0]!=='Transaction History'||c[1]!=='Data')continue;
+    if(sectioned){if(lc(c[0])!=='transaction history'||lc(c[1])!=='data')continue;}
+    else if(!c.some(x=>x!==''))continue;
     const g=key=>String(c[h[key]]??'').trim();
+    const type=g('transaction type');
+    if(!type&&!g('date'))continue;
     out.total++;
-    const type=g('transaction type'),desc=g('description'),sym=g('symbol'),date=g('date').slice(0,10);
-    const amt=impNum(g('gross amount'))??impNum(g('net amount'))??0;
-    if(type==='Dividend'||/in lieu of dividend/i.test(type)){divRows.push({n,date,sym:sym.toUpperCase(),amt,desc});continue;}
-    if(type==='Foreign Tax Withholding'){taxRows.push({n,date,sym:sym.toUpperCase(),amt,desc});continue;}
+    const desc=g('description'),sym=g('symbol'),date=g('date').slice(0,10);
+    const amt=impNumUS(g('gross amount'))??impNumUS(g('net amount'))??0;
+    if(type==='Dividend'||/in lieu of dividend|payment in lieu/i.test(type)){divRows.push({n,date,sym:sym.toUpperCase(),amt,desc,cur:''});continue;}
+    if(/foreign tax withholding|withholding/i.test(type)){taxRows.push({n,date,sym:sym.toUpperCase(),amt,desc,cur:''});continue;}
     if(type!=='Buy'&&type!=='Sell'){
       out.skipped.push({n,date,desc:[type,sym!=='-'?sym:'',desc].filter(Boolean).join(' · '),reason:REASONS[type]||('Nepodporovaný typ: '+type)});
       continue;
     }
-    const q=Math.abs(impNum(g('quantity'))||0),p=impNum(g('price')),cur=g('price currency').toUpperCase();
-    const gross=Math.abs(impNum(g('gross amount'))||0),comm=Math.abs(impNum(g('commission'))||0);
+    const q=Math.abs(impNumUS(g('quantity'))||0),p=impNumUS(g('price')),cur=g('price currency').toUpperCase();
+    const gross=Math.abs(impNumUS(g('gross amount'))||0),comm=Math.abs(impNumUS(g('commission'))||0);
     const warn=[];let fee=comm;
     if(comm>0&&cur&&cur!==base){
       const val=q*(p||0);
@@ -3892,18 +3909,22 @@ function impParseIBKR(text){
     if(cur==='CAD'&&ticker&&!ticker.includes('.'))warn.push({m:'Kanadská burza – pro stahování cen z Yahoo může být potřeba ticker s příponou (např. '+ticker+'.TO).',k:'ticker',v:ticker});
     out.rows.push({n,date,type:type==='Buy'?'BUY':'SELL',ticker,quantity:q,price:p===null?NaN:p,currency:cur,fees:impR(fee),notes:'IBKR · '+desc,isin:'',baseWarn:warn});
   }
-  // dividenda + sražená daň se spárují podle symbolu a data
+  impIbkrDivs(out,divRows,taxRows,base);
+  return out;
+}
+// dividenda + sražená daň se spárují podle symbolu, data a měny
+function impIbkrDivs(out,divRows,taxRows,base){
   const groups=new Map();
   for(const d of divRows){
-    const key=d.sym+'|'+d.date;let G=groups.get(key);
-    if(!G){G={n:d.n,date:d.date,ticker:d.sym,gross:0,tax:0,src:0,desc:d.desc};groups.set(key,G);}
+    const key=d.sym+'|'+d.date+'|'+(d.cur||'');let G=groups.get(key);
+    if(!G){G={n:d.n,date:d.date,ticker:d.sym,cur:d.cur,gross:0,tax:0,src:0,desc:d.desc};groups.set(key,G);}
     G.gross+=d.amt;G.src++;
   }
   for(const t of taxRows){
-    let G=groups.get(t.sym+'|'+t.date);
+    let G=groups.get(t.sym+'|'+t.date+'|'+(t.cur||''));
     if(!G){ // daň může být zaúčtována o pár dní později – hledá se nejbližší dividenda stejného symbolu do 10 dnů
       let best=null,bd=1e18;
-      for(const x of groups.values()){if(x.ticker!==t.sym)continue;const dd=Math.abs(new Date(x.date)-new Date(t.date))/864e5;if(dd<=10&&dd<bd){best=x;bd=dd;}}
+      for(const x of groups.values()){if(x.ticker!==t.sym||(t.cur&&x.cur&&x.cur!==t.cur))continue;const dd=Math.abs(new Date(x.date)-new Date(t.date))/864e5;if(dd<=10&&dd<bd){best=x;bd=dd;}}
       G=best;
     }
     if(G){G.tax+=-t.amt;G.src++;}
@@ -3911,10 +3932,10 @@ function impParseIBKR(text){
   }
   for(const G of groups.values()){
     const warn=[],m=/Dividend\s+([A-Z]{3})\b/.exec(G.desc);
-    if(m&&m[1]!==base)warn.push({m:`Dividenda byla v ${m[1]}, výpis ji uvádí v základní měně účtu (${base}).`});
-    out.divs.push({n:G.n,isDiv:true,date:G.date,ticker:G.ticker,gross:impR(G.gross),tax:impR(G.tax),currency:base,notes:'IBKR · '+G.desc,isin:'',src:G.src,baseWarn:warn});
+    const cur=G.cur||base;
+    if(!G.cur&&m&&m[1]!==base)warn.push({m:`Dividenda byla v ${m[1]}, výpis ji uvádí v základní měně účtu (${base}).`});
+    out.divs.push({n:G.n,isDiv:true,date:G.date,ticker:G.ticker,gross:impR(G.gross),tax:impR(G.tax),currency:cur,notes:'IBKR · '+G.desc,isin:'',src:G.src,baseWarn:warn});
   }
-  return out;
 }
 
 function impParseT212(text){
@@ -4592,6 +4613,7 @@ function scheduleGistSync(){
 }
 function idbOpen(){return new Promise((resolve,reject)=>{const req=indexedDB.open(GIST_DEVICE_DB,1);req.onupgradeneeded=()=>req.result.createObjectStore('keys');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
 async function idbGet(key){const db=await idbOpen();return new Promise((resolve,reject)=>{const tx=db.transaction('keys','readonly'),r=tx.objectStore('keys').get(key);r.onsuccess=()=>resolve(r.result||null);r.onerror=()=>reject(r.error);});}
+async function idbDel(key){const db=await idbOpen();return new Promise((resolve,reject)=>{const tx=db.transaction('keys','readwrite');tx.objectStore('keys').delete(key);tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);});}
 async function idbSet(key,value){const db=await idbOpen();return new Promise((resolve,reject)=>{const tx=db.transaction('keys','readwrite');tx.objectStore('keys').put(value,key);tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);});}
 function b64(bytes){let bin='';new Uint8Array(bytes).forEach(x=>bin+=String.fromCharCode(x));return btoa(bin);}
 function unb64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
@@ -4614,7 +4636,7 @@ async function decryptGistEnvelope(envelope){
   if(!envelope||envelope.format!=='portfolio-tracker-gist-v1')throw new Error('Gist zatím neobsahuje data Portfolio Trackeru.');
   if(!envelope.encrypted)return envelope.payload;
   let key=await idbGet(GIST_ID);
-  if(!key){const pw=window.prompt('Toto zařízení ještě není ověřené. Zadej hlavní heslo pro Portfolio Tracker:');if(!pw)throw new Error('Odemčení bylo zrušeno.');key=await deriveGistKey(pw,unb64(envelope.salt));try{await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(envelope.iv)},key,unb64(envelope.ciphertext));}catch(_){throw new Error('Nesprávné heslo nebo poškozená záloha.');}await idbSet(GIST_ID,key);await idbSet(GIST_ID+'_salt',envelope.salt);}
+  if(!key){const pw=window.prompt('Toto zařízení ještě není ověřené. Zadej hlavní heslo pro synchronizaci s cloudovým úložištěm (zapamatuje se, příště už se na něj nebude ptát):');if(!pw)throw new Error('Odemčení bylo zrušeno.');key=await deriveGistKey(pw,unb64(envelope.salt));try{await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(envelope.iv)},key,unb64(envelope.ciphertext));}catch(_){throw new Error('Nesprávné heslo nebo poškozená záloha.');}await idbSet(GIST_ID,key);await idbSet(GIST_ID+'_salt',envelope.salt);}
   try{const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(envelope.iv)},key,unb64(envelope.ciphertext));return JSON.parse(new TextDecoder().decode(plain));}catch(_){throw new Error('Data nelze dešifrovat. Zkontroluj hlavní heslo.');}
 }
 async function makeGistEnvelope(data,token){
@@ -4742,7 +4764,7 @@ async function pullGistData(){
 }
 function initGistSync(){gistAutoSync=read(GIST_AUTO_KEY,true)!==false;gistEncryptionEnabled=read(GIST_ENCRYPT_KEY,false)===true;loadGistSettingsUI();}
 async function bootstrapGistCredentials(){
-  try{const current=await gistReadEnvelope();if(!current.envelope||current.envelope.format!=='portfolio-tracker-gist-v1')return;let payload;if(current.envelope.encrypted){if(!await idbGet(GIST_ID))return;payload=await decryptGistEnvelope(current.envelope);}else payload=current.envelope.payload;if(payload?.githubToken)gistTokenMemory=payload.githubToken;}catch(e){console.warn('Gist credential bootstrap:',e.message);}
+  try{const current=await gistReadEnvelope();if(!current.envelope||current.envelope.format!=='portfolio-tracker-gist-v1')return;let payload;if(current.envelope.encrypted){payload=await decryptGistEnvelope(current.envelope);if(!gistEncryptionEnabled){gistEncryptionEnabled=true;write(GIST_ENCRYPT_KEY,true);try{loadGistSettingsUI();}catch(_){}}}else payload=current.envelope.payload;if(payload?.githubToken)gistTokenMemory=payload.githubToken;}catch(e){console.warn('Gist credential bootstrap:',e.message);}
 }
 
 // --- GEMINI AI ASISTENT LOGIKA ---
