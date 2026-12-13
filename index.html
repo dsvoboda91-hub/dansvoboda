@@ -955,9 +955,19 @@ if(!Array.isArray(portfolioList)){
   write(PORTFOLIOS_KEY,portfolioList);
 }
 // Doplnění nového systémového portfolia Coinbase i do již existujících instalací.
+const REMOVED_PORTS_KEY=KEY+'_removedports';
+let removedPorts=read(REMOVED_PORTS_KEY,[]);if(!Array.isArray(removedPorts))removedPorts=[];
 let portsMigrated=false;
-BUILTIN_PORTFOLIOS.forEach(p=>{if(!portfolioList.some(x=>x.id===p.id)){portfolioList.push({id:p.id,name:p.name,short:p.short||p.id,icon:p.icon});portsMigrated=true;}});
+BUILTIN_PORTFOLIOS.forEach(p=>{if(!portfolioList.some(x=>x.id===p.id)&&!removedPorts.includes(p.id)){portfolioList.push({id:p.id,name:p.name,short:p.short||p.id,icon:p.icon});portsMigrated=true;}});
 if(portsMigrated)write(PORTFOLIOS_KEY,portfolioList);
+function portfolioTxCount(id){
+  if(id==='CRYPTO'){try{return Array.isArray(cryptoTx)?cryptoTx.length:0;}catch(e){return 0;}}
+  return tx.filter(t=>t.portfolio===id).length;
+}
+function ensureCryptoPortfolio(){ // po importu / přidání krypto transakce se portfolio Coinbase znovu vytvoří, pokud bylo smazáno
+  removedPorts=removedPorts.filter(x=>x!=='CRYPTO');write(REMOVED_PORTS_KEY,removedPorts);
+  if(!portfolioList.some(x=>x.id==='CRYPTO')){portfolioList.push({id:'CRYPTO',name:'Coinbase Crypto',short:'CRYPTO',icon:'₿'});write(PORTFOLIOS_KEY,portfolioList);try{renderPortfolioSelect();}catch(e){}}
+}
 function allPortfolios(){
   return portfolioList.map(p=>{const b=BUILTIN_PORTFOLIOS.find(x=>x.id===p.id);return {id:p.id,name:p.name,short:p.short||'',icon:p.icon||(b?b.icon:'📁')};});
 }
@@ -1034,25 +1044,25 @@ function createPortfolio(e){
   setStatus(`Portfolio „${name}“ bylo vytvořeno. Přidejte do něj první transakci.`,'ok');
 }
 function confirmDeletePortfolio(id){
-  if(id==='CRYPTO'){setStatus('Systémové portfolio Coinbase Crypto nelze odstranit. Smažte případně jeho data v záložce Kryptoměny.','bad');return;}
   const p=portfolioList.find(x=>x.id===id);if(!p)return;
   if(portfolioList.length<=1){setStatus('Musí zůstat alespoň jedno portfolio.','bad');return;}
-  const used=tx.filter(t=>t.portfolio===id).length;
+  const used=portfolioTxCount(id),isCrypto=id==='CRYPTO';
   const others=allPortfolios().filter(x=>x.id!==id);
-  const choice=used?`<label class="wide" style="display:block;margin:12px 0">Co s transakcemi?<select class="field" id="delPortMode"><option value="DELETE">Smazat spolu s portfoliem</option>${others.map(o=>`<option value="${esc(o.id)}">Přesunout do: ${esc(o.name)}</option>`).join('')}</select></label>`:'';
+  const choice=used&&!isCrypto?`<label class="wide" style="display:block;margin:12px 0">Co s transakcemi?<select class="field" id="delPortMode"><option value="DELETE">Smazat spolu s portfoliem</option>${others.map(o=>`<option value="${esc(o.id)}">Přesunout do: ${esc(o.name)}</option>`).join('')}</select></label>`:'';
   $('modalRoot').innerHTML=`<div class="modalback" id="delPortBack" onclick="if(event.target.id==='delPortBack')closeModal()"><div class="modal">
     <h2>Smazat portfolio?</h2>
-    <p>Portfolio <b>${esc(p.name)}</b> bude odstraněno.${used?` Obsahuje <b>${used}</b> transakcí.`:''}</p>
+    <p>Portfolio <b>${esc(p.name)}</b> bude odstraněno.${used?` Obsahuje <b>${used}</b> ${isCrypto?'krypto transakcí, které budou smazány spolu s ním (nelze je přesunout do jiného portfolia).':'transakcí.'}`:''}</p>
     ${choice}
     <div class="modalactions"><button class="btn" type="button" onclick="closeModal()">Zrušit</button><button class="btn danger" type="button" onclick="deletePortfolio('${esc(id)}')">Smazat</button></div>
   </div></div>`;
 }
 function deletePortfolio(id){
-  if(id==='CRYPTO'){closeModal();setStatus('Systémové portfolio Coinbase Crypto nelze odstranit.','bad');return;}
   const p=portfolioList.find(x=>x.id===id);if(!p)return;
   if(portfolioList.length<=1){setStatus('Musí zůstat alespoň jedno portfolio.','bad');return;}
-  const mode=$('delPortMode')?$('delPortMode').value:'DELETE';
-  const used=tx.filter(t=>t.portfolio===id).length;
+  const mode=id==='CRYPTO'?'DELETE':($('delPortMode')?$('delPortMode').value:'DELETE');
+  const used=portfolioTxCount(id);
+  if(id==='CRYPTO'){cryptoTx=[];write(CRYPTO_KEY,cryptoTx);cryptoOtherExpanded=false;}
+  if(BUILTIN_PORTFOLIOS.some(b=>b.id===id)&&!removedPorts.includes(id)){removedPorts.push(id);write(REMOVED_PORTS_KEY,removedPorts);}
   if(mode==='DELETE')tx=tx.filter(t=>t.portfolio!==id);
   else tx=tx.map(t=>t.portfolio===id?{...t,portfolio:mode}:t);
   if(mode==='DELETE')dividends=dividends.filter(d=>d.portfolio!==id);
@@ -1094,7 +1104,7 @@ function savePortfolioEdit(e,id){
 function renderPortfolioManagement(){
   const el=$('portfolioManagementList');if(!el)return;
   el.innerHTML=allPortfolios().map(p=>{
-    const used=tx.filter(t=>t.portfolio===p.id).length;
+    const used=portfolioTxCount(p.id);
     return `<div class="currency-row"><div><b>${p.icon} ${esc(p.name)}</b>${p.short?` <span class="tag">${esc(p.short)}</span>`:''}<span class="muted"> · ${used} transakcí</span></div><div class="actions"><button class="btn sm" type="button" onclick="showEditPortfolioModal('${esc(p.id)}')">Upravit</button><button class="btn danger sm" type="button" onclick="confirmDeletePortfolio('${esc(p.id)}')">Smazat</button></div></div>`;
   }).join('')||'<div class="empty">Zatím nejsou vytvořena žádná portfolia.</div>';
 }
@@ -3523,7 +3533,7 @@ function confirmCryptoImport(e){
   const {added,upgraded}=cryptoMerge(base,parsed);
   base.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0);
   cryptoTx=base;cryptoPending=null;
-  write(CRYPTO_KEY,cryptoTx);
+  write(CRYPTO_KEY,cryptoTx);ensureCryptoPortfolio();
   closeModal();
   cryptoTrackCurrencies(parsed);
   setStatus(`Import Coinbase: přidáno ${added}, aktualizováno ${upgraded}, přeskočeno ${parsed.length-added-upgraded}.`,'ok');
@@ -3847,7 +3857,7 @@ function impCommitCrypto(sel){
   }
   const {added,upgraded}=cryptoMerge(base,items);
   base.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0);
-  cryptoTx=base;write(CRYPTO_KEY,cryptoTx);
+  cryptoTx=base;write(CRYPTO_KEY,cryptoTx);ensureCryptoPortfolio();
   impState=null;closeModal();activateTab('crypto');
   cryptoTrackCurrencies(items);
   setStatus(`Import Coinbase: přidáno ${added}, aktualizováno ${upgraded}, přeskočeno ${sel.length-added-upgraded}.`,'ok');
