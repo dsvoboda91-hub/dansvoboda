@@ -536,6 +536,7 @@ table.compact th{padding:9px 12px}
       <div class="actions">
         <span class="pill" id="transactionCount"></span>
         <button class="btn sm" type="button" onclick="impOpen()">Import CSV</button>
+        <button class="btn sm" type="button" onclick="showSplitsModal()" title="Splity akcií (úprava množství a ceny před datem splitu)">Splity</button>
         <input id="csvFile" class="csv-file" type="file" accept=".csv,text/csv" onchange="handleCSVUpload(this)">
         <button class="btn sm" type="button" onclick="exportCSV()">Export CSV</button>
         <button class="btn primary sm" type="button" onclick="showModal()">＋ Nová transakce</button>
@@ -885,6 +886,10 @@ function write(key,val){
 let tx=read(KEY,[...INITIAL_IB,...INITIAL_T212]), prices=read(PRICE_KEY,{}), fx=read(FX_KEY,{CZK:1}), lastUpdated=read(UPDATED_KEY,null), busy=false;
 const DIV_KEY=KEY+'_dividends';
 let dividends=read(DIV_KEY,[]);if(!Array.isArray(dividends))dividends=[];
+// Splity akcií: ratio = počet nových akcií za 1 starou (2 = split 2:1, 0.1 = reverzní split 1:10).
+// Původní transakce zůstávají uložené beze změny; úprava množství a ceny se provádí jen při výpočtech (applySplits).
+const SPLITS_KEY=KEY+'_splits';
+let splits=read(SPLITS_KEY,[]);if(!Array.isArray(splits))splits=[];
 dividends=dividends.map(d=>d&&d.id?d:{...d,id:genTxId()});
 let cashAccounts=read(CASH_KEY,[]), history=read(HISTORY_KEY,[]), activePortfolio=read(PORTFOLIO_KEY,'ALL');
 let baseCurrency=read(BASE_CURR_KEY,'CZK');
@@ -1112,7 +1117,7 @@ function renderPortfolioManagement(){
 function getSymbolMap(){return {...SYMBOLS,...customSymbols};}
 
 function save(){
-  write(KEY,tx);write(PRICE_KEY,prices);write(FX_KEY,fx);write(UPDATED_KEY,lastUpdated);
+  write(KEY,tx);write(SPLITS_KEY,splits);write(PRICE_KEY,prices);write(FX_KEY,fx);write(UPDATED_KEY,lastUpdated);
   write(CASH_KEY,cashAccounts);write(DIV_KEY,dividends);write(HISTORY_KEY,history);write(PORTFOLIO_KEY,activePortfolio);
   write(PORTFOLIOS_KEY,portfolioList);write(BASE_CURR_KEY,baseCurrency);write(CUSTOM_SYM_KEY,customSymbols);write(CUSTOM_META_KEY,customMeta);write(TRACKED_FX_KEY,trackedCurrencies);
 }
@@ -1210,7 +1215,71 @@ function cryptoVirtualTx(){
   }
   return out;
 }
-const histTx=()=>tx.concat(cryptoVirtualTx());
+// Pro historii portfolia se berou VŠECHNY pohyby, které mění množství aktiv (stejně jako v cryptoCalc):
+// nákupy/prodeje, konverze, staking/odměny, převody (Pro, Exchange, Send/Receive) a migrace tokenů.
+// Dřív se brály jen nákupy a prodeje, takže hodnota chyběla za přijatá/staknutá/konvertovaná aktiva
+// a prodeje takových aktiv srážely „investováno“ do záporných čísel.
+function cryptoHistoryTx(){
+  const IN=['buy','conv_in','income','transfer_in','mig_in'],OUT=['sell','conv_out','transfer_out','mig_out'],out=[];
+  for(const t of cryptoTx){
+    const k=cryptoKind(t),isIn=IN.includes(k);
+    if(!isIn&&!OUT.includes(k))continue;
+    if(CRYPTO_FIAT.includes(t.asset))continue;
+    const q=Math.abs(Number(t.qty))||0;if(!(q>0))continue;
+    const fee=['buy','sell','conv_in','conv_out'].includes(k)?(Math.abs(Number(t.fee))||0):0,tot=Math.abs(Number(t.total))||0;
+    const gross=Math.abs(Number(t.subtotal))||Math.max(0,tot+(isIn?-fee:fee));
+    const price=gross>0?gross/q:(Math.abs(Number(t.price))||0);
+    out.push({id:'cbh_'+(t.id||cryptoFp(t)),virtual:true,portfolio:CRYPTO_PORTFOLIO_ID,date:String(t.ts).slice(0,10),type:isIn?'BUY':'SELL',ticker:cryptoYahooTicker(t.asset),disp:t.asset,quantity:q,price,currency:cryptoTxCur(t),fees:fee,notes:'Coinbase · '+t.type,isin:''});
+  }
+  return out;
+}
+function getHistoryTransactions(){
+  if(activePortfolio==='CRYPTO')return cryptoHistoryTx();
+  if(activePortfolio==='ALL')return applySplits(tx).concat(cryptoHistoryTx());
+  return applySplits(tx.filter(t=>t.portfolio===activePortfolio));
+}
+const histTx=()=>applySplits(tx).concat(cryptoVirtualTx());
+
+// ===== SPLITY AKCIÍ =====
+function splitRatioFor(ticker,date){
+  const tk=String(ticker||'').toUpperCase(),d=String(date||'').slice(0,10);let r=1;
+  for(const sp of splits)if(String(sp.ticker||'').toUpperCase()===tk&&d<String(sp.date).slice(0,10))r*=Number(sp.ratio)||1;
+  return r;
+}
+// Transakce před datem splitu se přepočtou na dnešní akcie (množství × poměr, cena ÷ poměr). Datum a hodnota zůstávají.
+function applySplits(list){
+  if(!splits.length)return list;
+  return list.map(t=>{const r=splitRatioFor(t.ticker,t.date);return r===1?t:{...t,quantity:(+t.quantity||0)*r,price:(+t.price||0)/r,splitAdj:r};});
+}
+function splitLabel(r){r=Number(r);if(!(r>0))return '?';if(r>=1)return fmt(r,r%1?4:0)+' : 1';const inv=1/r;return '1 : '+fmt(inv,Math.abs(inv-Math.round(inv))<1e-6?0:4);}
+function splitNiceRatio(r){if(!(r>0))return r;if(r>=1){const n=Math.round(r);return Math.abs(r-n)/n<.002?n:impR(r,6);}const n=Math.round(1/r);return Math.abs(1/r-n)/n<.002?1/n:impR(r,6);}
+// Tickery, u kterých prodeje převyšují držené množství – typicky chybějící split (nebo nenahraný starší nákup).
+function detectOversold(){
+  const q={},out={};
+  [...applySplits(tx)].sort(txCmp).forEach(t=>{const k=t.portfolio+'|'+t.ticker;q[k]=(q[k]||0)+(t.type==='BUY'?1:-1)*(+t.quantity||0);if(q[k]<-1e-6&&!out[k])out[k]={ticker:t.ticker,portfolio:t.portfolio,date:String(t.date).slice(0,10)};});
+  return Object.values(out);
+}
+function showSplitsModal(msg=''){
+  const list=[...splits].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  const rows=list.map(sp=>`<tr><td>${esc(String(sp.date).slice(0,10))}</td><td><b>${esc(sp.ticker)}</b></td><td>${splitLabel(sp.ratio)}</td><td>${esc(sp.note||'')}</td><td><button class="btn sm" type="button" onclick="deleteSplit('${esc(sp.id)}')">✕</button></td></tr>`).join('');
+  const os=detectOversold();
+  const warn=os.length?`<div class="notice" style="margin:10px 0">Prodeje převyšují držené množství u: <b>${os.map(o=>esc(o.ticker)+' ('+o.date+')').join(', ')}</b>. Může jít o chybějící split (nebo nenahraný starší nákup). Zadejte split níže.</div>`:'';
+  $('modalRoot').innerHTML=`<div class="modalback" id="splitBack" onclick="if(event.target.id==='splitBack')closeModal()"><div class="modal"><div class="panelhead"><h2>Splity akcií</h2><button class="btn" type="button" onclick="closeModal()">✕</button></div>
+  <p class="hint">Transakce před datem splitu se při výpočtech přepočtou (množství × poměr, cena ÷ poměr). Původní data se nemění. Trading 212 splity v exportu většinou obsahuje (importují se automaticky), jinde je zadejte ručně.</p>
+  ${msg?`<div class="notice" style="margin:10px 0">${msg}</div>`:''}${warn}
+  ${rows?`<div style="overflow-x:auto"><table class="compact"><thead><tr><th>Datum</th><th>Ticker</th><th>Poměr</th><th>Poznámka</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">Zatím žádné splity.</div>'}
+  <h3 style="font-size:14px;margin:16px 0 8px">Přidat split</h3>
+  <div class="actions" style="flex-wrap:wrap;gap:8px"><input class="field" id="spTk" placeholder="Ticker (např. GOOG)" style="width:140px"><input class="field" id="spDate" type="date" title="První den obchodování po splitu"><input class="field" id="spNew" type="number" min="0" step="any" placeholder="nových" style="width:90px"><span>:</span><input class="field" id="spOld" type="number" min="0" step="any" placeholder="starých" style="width:90px"></div>
+  <div class="hint">Např. split 20:1 → nových 20, starých 1. Reverzní split 1:10 → nových 1, starých 10. Datum = první den obchodování po splitu.</div>
+  <div class="modalactions"><button class="btn" type="button" onclick="closeModal()">Zavřít</button><button class="btn primary" type="button" onclick="addSplit()">Přidat split</button></div></div></div>`;
+}
+function addSplit(){
+  const tk=$('spTk').value.trim().toUpperCase(),date=$('spDate').value,nw=parseFloat($('spNew').value),old=parseFloat($('spOld').value);
+  if(!tk||!date||!(nw>0)||!(old>0)||nw===old){showSplitsModal('Vyplňte ticker, datum a poměr (nová ≠ stará hodnota).');return;}
+  splits.push({id:'sp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),ticker:tk,date,ratio:splitNiceRatio(nw/old),note:'ručně'});
+  save();render();showSplitsModal('Split přidán.');
+}
+function deleteSplit(id){splits=splits.filter(x=>x.id!==id);save();render();showSplitsModal('Split odstraněn.');}
 
 // Řazení transakcí pro FIFO a historii: podle data, ve stejný den nejdřív nákupy, pak prodeje
 // (jinak by prodej zapsaný před nákupem ze stejného dne nenašel žádný lot).
@@ -1222,8 +1291,8 @@ function txCmp(a,b){
 }
 function getFilteredTransactions(){
   if(activePortfolio==='CRYPTO')return cryptoVirtualTx();
-  if(activePortfolio==='ALL')return tx.concat(cryptoVirtualTx());
-  return tx.filter(t=>t.portfolio===activePortfolio);
+  if(activePortfolio==='ALL')return applySplits(tx).concat(cryptoVirtualTx());
+  return applySplits(tx.filter(t=>t.portfolio===activePortfolio));
 }
 
 function getFilteredCash(){
@@ -1710,7 +1779,7 @@ let taxYear=null;
 function addYearsISO(d,n){const [y,m,dd]=String(d).slice(0,10).split('-').map(Number);return new Date(Date.UTC(y+n,m-1,dd)).toISOString().slice(0,10);}
 function computeTaxSales(){
   const unmatchedCrypto=new Set(),approxFx=new Set();
-  const sorted=[...tx,...cryptoVirtualTx()].sort(txCmp);
+  const sorted=[...applySplits(tx),...cryptoVirtualTx()].sort(txCmp);
   const lotsBy={},sales=[];let missingFx=new Set();
   for(const t of sorted){
     const c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0;
@@ -2181,7 +2250,7 @@ function renderTickerHistInfo(ticker){
 }
 
 function buildHistoryTimeline(onlyTicker=null){
-  const txs=[...getFilteredTransactions()].filter(t=>!onlyTicker||t.ticker===onlyTicker).sort(txCmp);
+  const txs=[...getHistoryTransactions()].filter(t=>!onlyTicker||t.ticker===onlyTicker).sort(txCmp);
   if(!txs.length)return {rows:[],estimated:[]};
   const today=localISODate(),start=String(txs[0].date).slice(0,10),cap=histCapDate();
   const fxL={},pxL={},pseudo={},state={},estimated=new Set(),rows=[];
@@ -2304,6 +2373,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   if(histErrors.length)status+=`<div class="notice">Historii se nepodařilo načíst pro: <b>${histErrors.map(esc).join('; ')}</b>. Tlačítkem „Načíst historická data“ to můžete zkusit znovu, načtené instrumenty se zachovají. U chybějících kurzů se použije dnešní kurz.</div>`;
   if(!histLoading&&estimated.length)status+=`<div class="notice">Pro <b>${estimated.map(esc).join(', ')}</b> chybí historické ceny, hodnota je odhadnuta lineárně mezi cenami transakcí a dnešní cenou. Klikněte na „Načíst historická data“ (nebo načtěte jen tuto pozici v Nastavení).</div>`;
   if(metric==='compare'&&!histData.sp500?.series?.length&&!histLoading)status+=`<div class="notice">Historie indexu S&P 500 není dostupná. Zkuste znovu načíst historická data.</div>`;
+  if(allRows.some(r=>r.invested<-1))status+=`<div class="hint" style="margin-bottom:10px">ℹ️ Od jistého data jsou tržby z prodejů vyšší než součet nákupů (zisky už byly vybrány). „Čistě investováno“ se proto v grafu zobrazuje minimálně jako 0; zisk a výnosy se přitom počítají z původních peněžních toků, takže jsou správně.</div>`;
   if(histData.updated&&!histLoading)status+=`<div class="hint" style="margin-bottom:10px">Historická data načtena: ${new Date(histData.updated).toLocaleString('cs-CZ')}</div>`;
   const statusEl=targetId==='histChart'&&$('histStatus');if(statusEl)statusEl.innerHTML=status;
   if(!allRows.length){const cardsEl=$('histCards');if(cardsEl)cardsEl.innerHTML='';root.innerHTML='<div class="empty">Žádné transakce pro zobrazení historie.</div>';if(targetId==='histChart')renderMonthlyReturns([]);return;}
@@ -2321,7 +2391,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   const cardsEl=targetId==='histChart'&&$('histCards');
   if(cardsEl)cardsEl.innerHTML=
     card(posSel?'Hodnota pozice':'Hodnota pozic',money(conv(last.value),baseCurrency),posSel?esc(posSel)+' · '+last.date:last.date)+
-    card('Čistě investováno',money(conv(last.invested),baseCurrency),'nákupy − tržby z prodejů')+
+    card('Čistě investováno',money(conv(Math.max(0,last.invested)),baseCurrency),last.invested<0?'vklady již vybrány zpět (zisk vybrán)':'nákupy − tržby z prodejů')+
     card('Zisk celkem',sg(profitOf(last))+money(conv(profitOf(last)),baseCurrency),sg(pctOf(last))+fmt(pctOf(last),2)+' % z nakoupeného',cls(profitOf(last)))+
     card('Změna zisku za období',sg(dProfit)+money(conv(dProfit),baseCurrency),`${first.date} → ${last.date}`,cls(dProfit));
 
@@ -2352,7 +2422,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
     :metric==='profit'?[{k:'profit',name:'Zisk / ztráta',area:true}]
     :metric==='compare'?[{k:'portfolioReturn',name:posSel?esc(posSel):'Moje portfolio',color:'#54d2d8',area:true},{k:'sp500Return',name:'S&P 500',color:'#f0b35a',dash:true}]
     :[{k:'pct',name:'Výnos z nakoupeného',area:true}];
-  const data=rows.map(r=>({date:r.date,cash:conv(r.cash||0),value:conv(r.value),invested:conv(r.invested),profit:conv(profitOf(r)),pct:pctOf(r),portfolioReturn:comparisonByDate[r.date]?.portfolio??0,sp500Return:comparisonByDate[r.date]?.sp500??null}));
+  const data=rows.map(r=>({date:r.date,cash:conv(r.cash||0),value:conv(r.value),invested:conv(Math.max(0,r.invested)),profit:conv(profitOf(r)),pct:pctOf(r),portfolioReturn:comparisonByDate[r.date]?.portfolio??0,sp500Return:comparisonByDate[r.date]?.sp500??null}));
   const endVal=data.at(-1)[defs[0].k];
   defs.forEach(d=>{if(!d.color)d.color=endVal>=0?'#3ad39b':'#ff7884';});
   const isPct=metric==='pct'||metric==='compare';
@@ -3268,7 +3338,9 @@ function cryptoKind(t){
   if(ty==='Convert')return t.qty<0?'conv_out':'conv_in';
   if(ty==='Staking Income'||ty==='Learning Reward')return 'income';
   if(ty==='Retail Staking Transfer'||ty==='Retail Unstaking Transfer')return 'neutral';
-  // Coinbase Send/Receive jsou pouze pohyby mezi peněženkami; pro stav držených aktiv je ignorujeme.
+  // Send/Receive jsou přesuny mezi peněženkami (např. do hardwarové peněženky), ne prodej ani nákup – ignorují se,
+  // aby se umělě neměnila držená hodnota. Výjimkou jsou odměny z Coinbase Earn: to je skutečný příjem, ne přesun.
+  if(ty==='Receive'&&/coinbase earn/i.test(t.notes||''))return 'income';
   if(ty==='Send'||ty==='Receive')return 'ignored_transfer';
   if(ty==='Asset Migration')return t.qty<0?'mig_out':'mig_in';
   return t.qty<0?'transfer_out':'transfer_in';
@@ -3953,7 +4025,8 @@ function impParseT212(text){
   if(!R.length)return null;
   const h=impHead(R[0].c);
   if(h['action']==null||h['time (utc)']==null)return null;
-  const out={rows:[],divs:[],skipped:[],total:0};
+  const out={rows:[],divs:[],skipped:[],total:0,splits:[]};
+  const splitPairs={};
   const feeKeys=Object.keys(h).filter(k=>!/^currency \(/.test(k)&&/(fee|tax|duty|levy)/.test(k)&&!/withholding/.test(k));
   for(let k=1;k<R.length;k++){
     const {n,c}=R[k];
@@ -3975,6 +4048,12 @@ function impParseT212(text){
       }
       if(dcur==='GBX'){dcur='GBP';gross/=100;tax/=100;warn.push({m:'Částka v pencích (GBX) převedena na GBP.'});}
       out.divs.push({n,isDiv:true,date:g('time (utc)').slice(0,10),ticker:g('ticker').toUpperCase(),gross:impR(gross),tax:impR(tax),currency:dcur,notes:['T212',g('name'),action.replace(/^Dividend\s*/i,'').replace(/[()]/g,'')].filter(Boolean).join(' · '),isin:g('isin').toUpperCase(),src:1,baseWarn:warn});
+      continue;
+    }
+    if(/^stock split/i.test(action)){
+      const key=g('time (utc)')+'|'+g('ticker').toUpperCase(),sp=splitPairs[key]||(splitPairs[key]={date:g('time (utc)').slice(0,10),ticker:g('ticker').toUpperCase(),n});
+      sp[/open/i.test(action)?'open':'close']=Math.abs(impNum(g('no. of shares'))||0);
+      out.skipped.push({n,date:g('time (utc)').slice(0,10),desc:[action,g('ticker'),g('name')].filter(Boolean).join(' · '),reason:'Split akcií – převeden do seznamu splitů'});
       continue;
     }
     if(!isBuy&&!isSell){
@@ -4000,6 +4079,7 @@ function impParseT212(text){
     const ticker=g('ticker').toUpperCase();
     out.rows.push({n,date:g('time (utc)').slice(0,10),type:isBuy?'BUY':'SELL',ticker,quantity:qty,price:price===null?NaN:price,currency:cur,fees:impR(fee),notes:['T212',g('name'),g('id')].filter(Boolean).join(' · '),isin:g('isin').toUpperCase(),baseWarn:warn});
   }
+  Object.values(splitPairs).forEach(sp=>{if(sp.open>0&&sp.close>0)out.splits.push({date:sp.date,ticker:sp.ticker,ratio:splitNiceRatio(sp.open/sp.close),note:'import T212'});});
   return out;
 }
 
@@ -4067,7 +4147,7 @@ function impStart(fileName,text,broker){
   const B=IMP_BROKERS[broker];
   const mk=r=>({...r,uid:++impUid,include:true,src:r.src||1});
   const S=impState={broker,kind:B.kind,fileName,note,total:res.total,skipped:res.skipped,removed:0,mode:'add',filter:'all',limit:100,target:'',
-    rows:res.rows.map(mk),divs:(res.divs||[]).map(mk),view:'trades'};
+    rows:res.rows.map(mk),divs:(res.divs||[]).map(mk),splits:res.splits||[],view:'trades'};
   if(!S.rows.length&&S.divs.length)S.view='divs';
   if(S.kind==='stock'){
     if(broker==='APP')S.target=S.rows.some(r=>isKnownPortfolio(r.portfolio))?'KEEP':fallbackPortfolio('IB');
@@ -4293,8 +4373,13 @@ async function impCommitStock(sel){
     dividends.push({id:genTxId(),date:r.date,ticker:r.ticker,gross:Number(r.gross),tax:Number(r.tax)||0,currency:r.currency,notes:r.notes||'',isin:r.isin||'',portfolio:portOf(r)});
     addedDiv++;trackCur(r.currency);
   }
+  let addedSplits=0;
+  for(const sp of (S.splits||[])){
+    if(splits.some(x=>String(x.ticker).toUpperCase()===sp.ticker&&String(x.date).slice(0,10)===sp.date))continue;
+    splits.push({id:'sp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),ticker:sp.ticker,date:sp.date,ratio:sp.ratio,note:sp.note||''});addedSplits++;
+  }
   impState=null;closeModal();save();render();
-  const msg=`Importováno ${added} transakcí${addedDiv?` a ${addedDiv} dividend`:''} (${B.short}).`;
+  const msg=`Importováno ${added} transakcí${addedDiv?` a ${addedDiv} dividend`:''}${addedSplits?` a ${addedSplits} split(ů)`:''} (${B.short}).`;
   setStatus(msg,'ok');
   if(newTickers.size>0||newCurrencies.size>0){
     if(busy){
@@ -5103,7 +5188,7 @@ window.pt2Perf=function(){
 window.pt2Tax=function(){
   const el=$('taxAssist');if(!el)return;
   const ap=new Set(),L=[],open={};
-  [...tx,...cryptoVirtualTx()].sort(txCmp).forEach(t=>{
+  [...applySplits(tx),...cryptoVirtualTx()].sort(txCmp).forEach(t=>{
     const c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0,k=(t.portfolio||'')+'|'+t.ticker,a=open[k]??(open[k]=[]);
     if(t.type==='BUY')a.push({tk:t.ticker,qty:q,u:(q*p+f)/(q||1)*(fxOnDate(c,t.date,ap)||getRateToCZK(c)||0),date:String(t.date).slice(0,10)});
     else if(t.type==='SELL'){let r=q;while(r>1e-10&&a.length){const l=a[0],k2=Math.min(r,l.qty);l.qty-=k2;r-=k2;if(l.qty<1e-10)a.shift();}}
