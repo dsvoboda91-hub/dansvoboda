@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b1220">
 <script>try{var __t=localStorage.getItem("portfolio_tracker_theme");if(__t)document.documentElement.setAttribute("data-theme",__t);}catch(e){}</script>
-<title>Portfolio Tracker 2.0 s AI Asistentem</title>
+<title>Portfolio Tracker 2.0.2 s AI Asistentem</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1220;--panel:#111d30;--panel2:#172740;--line:#293c57;--text:#eaf1fb;--muted:#9aabc1;--green:#35d39a;--red:#ff7884;--blue:#72adff;--amber:#f4c36c;
 --accent:var(--green);--on-accent:#071b14;--accent-hover:#2bc189;--strong:#fff;--glow:#203a5c;
@@ -825,7 +825,7 @@ table.compact th{padding:9px 12px}
 </div>
 
 <div id="modalRoot"></div>
-<div class="foot">Portfolio Tracker 2.0 · Víceportfoliový systém s Gemini AI</div>
+<div class="foot">Portfolio Tracker 2.0.2 · Víceportfoliový systém s Gemini AI</div>
 </main>
 
 <script>
@@ -879,7 +879,7 @@ function read(key,fallback){
 function write(key,val){
   memStore[key]=val;
   try{window.localStorage.setItem(key,JSON.stringify(val));}catch(e){}
-  if(typeof scheduleGistSync==='function' && String(key).startsWith(KEY) && !String(key).startsWith(KEY+'_gist_') && !window.__gistApplyingRemote) scheduleGistSync();
+  if(typeof scheduleGistSync==='function' && String(key).startsWith(KEY) && !String(key).startsWith(KEY+'_gist_') && !/_(histdata|prices|fx|updated)$/.test(String(key)) && !window.__gistApplyingRemote) scheduleGistSync(); // změna cen sama o sobě synchronizaci nespouští
 }
 
 let tx=read(KEY,[...INITIAL_IB,...INITIAL_T212]), prices=read(PRICE_KEY,{}), fx=read(FX_KEY,{CZK:1}), lastUpdated=read(UPDATED_KEY,null), busy=false;
@@ -4618,8 +4618,12 @@ async function idbSet(key,value){const db=await idbOpen();return new Promise((re
 function b64(bytes){let bin='';new Uint8Array(bytes).forEach(x=>bin+=String.fromCharCode(x));return btoa(bin);}
 function unb64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 async function deriveGistKey(password,salt){const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:310000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
-function collectGistData(){const out={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith(KEY)&&k!==GIST_REMOTE_HASH_KEY&&k!==GIST_OWN_HASHES_KEY){const v=localStorage.getItem(k);if(v!==null)out[k]=v;}}return out;}
-function applyGistData(data){window.__gistApplyingRemote=true;try{for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k&&k.startsWith(KEY)&&k!==GIST_OWN_HASHES_KEY)localStorage.removeItem(k);}Object.entries(data||{}).forEach(([k,v])=>{if(k.startsWith(KEY)&&k!==GIST_OWN_HASHES_KEY&&typeof v==='string')localStorage.setItem(k,v);});}finally{window.__gistApplyingRemote=false;}}
+const GIST_SKIP_KEYS=[HIST_DATA_KEY,PRICE_KEY,FX_KEY,UPDATED_KEY]; // obnovitelná cache (historické ceny, kurzy) – zbytečně zvětšuje zálohu
+async function gistStreamBytes(bytes,Ctor,fmt){const st=new Blob([bytes]).stream().pipeThrough(new Ctor(fmt));return new Uint8Array(await new Response(st).arrayBuffer());}
+async function gistPack(payload){const raw=new TextEncoder().encode(JSON.stringify(payload));if(raw.length>300000&&typeof CompressionStream!=='undefined')return {bytes:await gistStreamBytes(raw,CompressionStream,'gzip'),gz:true};return {bytes:raw,gz:false};}
+async function gistUnpack(bytes,gz){const raw=gz?await gistStreamBytes(bytes,DecompressionStream,'gzip'):bytes;return JSON.parse(new TextDecoder().decode(raw));}
+function collectGistData(withCache=true){const out={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith(KEY)&&k!==GIST_REMOTE_HASH_KEY&&k!==GIST_OWN_HASHES_KEY&&(withCache||!GIST_SKIP_KEYS.includes(k))){const v=localStorage.getItem(k);if(v!==null)out[k]=v;}}return out;}
+function applyGistData(data){window.__gistApplyingRemote=true;try{for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k&&k.startsWith(KEY)&&k!==GIST_OWN_HASHES_KEY&&!GIST_SKIP_KEYS.includes(k))localStorage.removeItem(k);}Object.entries(data||{}).forEach(([k,v])=>{if(k.startsWith(KEY)&&k!==GIST_OWN_HASHES_KEY&&typeof v==='string')localStorage.setItem(k,v);});}finally{window.__gistApplyingRemote=false;}}
 async function gistFetch(token=null){
   // Neautorizované GET požadavky na api.github.com cachuje CDN GitHubu (až ~60 s) – po nahrání bychom pak
   // viděli starý obsah Gistu a aplikace by ho mylně považovala za změnu z jiného zařízení.
@@ -4634,18 +4638,19 @@ async function gistFetch(token=null){
 async function gistReadEnvelope(){const g=await gistFetch();const files=g.files||{};const names=Object.keys(files);const fileName=names.find(n=>n.toLowerCase().endsWith('.json'))||names[0];if(!fileName)return {gist:g,fileName:null,envelope:null,rawText:''};let f=files[fileName],content=f.content;if(f.truncated&&f.raw_url){const rr=await fetch(f.raw_url,{cache:'no-store'});if(!rr.ok)throw new Error('Nepodařilo se načíst celý JSON soubor Gistu.');content=await rr.text();}if(!content||!content.trim())return {gist:g,fileName,envelope:null,rawText:''};let envelope;try{envelope=JSON.parse(content);}catch(_){throw new Error('Soubor v Gistu není platný JSON. Původní obsah nebyl změněn.');}return {gist:g,fileName,envelope,rawText:content};}
 async function decryptGistEnvelope(envelope){
   if(!envelope||envelope.format!=='portfolio-tracker-gist-v1')throw new Error('Gist zatím neobsahuje data Portfolio Trackeru.');
-  if(!envelope.encrypted)return envelope.payload;
+  if(!envelope.encrypted)return envelope.compression==='gzip'?await gistUnpack(unb64(envelope.payloadGz),true):envelope.payload;
   let key=await idbGet(GIST_ID);
   if(!key){const pw=window.prompt('Toto zařízení ještě není ověřené. Zadej hlavní heslo pro synchronizaci s cloudovým úložištěm (zapamatuje se, příště už se na něj nebude ptát):');if(!pw)throw new Error('Odemčení bylo zrušeno.');key=await deriveGistKey(pw,unb64(envelope.salt));try{await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(envelope.iv)},key,unb64(envelope.ciphertext));}catch(_){throw new Error('Nesprávné heslo nebo poškozená záloha.');}await idbSet(GIST_ID,key);await idbSet(GIST_ID+'_salt',envelope.salt);}
-  try{const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(envelope.iv)},key,unb64(envelope.ciphertext));return JSON.parse(new TextDecoder().decode(plain));}catch(_){throw new Error('Data nelze dešifrovat. Zkontroluj hlavní heslo.');}
+  try{const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(envelope.iv)},key,unb64(envelope.ciphertext));return await gistUnpack(new Uint8Array(plain),envelope.compression==='gzip');}catch(_){throw new Error('Data nelze dešifrovat. Zkontroluj hlavní heslo.');}
 }
 async function makeGistEnvelope(data,token){
   const payload={data,githubToken:token||''};
-  if(!gistEncryptionEnabled)return {format:'portfolio-tracker-gist-v1',encrypted:false,payload};
+  const pk=await gistPack(payload);
+  if(!gistEncryptionEnabled)return pk.gz?{format:'portfolio-tracker-gist-v1',encrypted:false,compression:'gzip',payloadGz:b64(pk.bytes)}:{format:'portfolio-tracker-gist-v1',encrypted:false,payload};
   let key=await idbGet(GIST_ID),savedSalt=await idbGet(GIST_ID+'_salt');
   if(!key||!savedSalt)throw new Error('Šifrovací klíč na tomto zařízení není nastaven. Ulož nejprve hlavní heslo v nastavení.');
-  const iv=crypto.getRandomValues(new Uint8Array(12)),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(payload)));
-  return {format:'portfolio-tracker-gist-v1',encrypted:true,kdf:'PBKDF2-SHA256-310000',cipher:'AES-256-GCM',salt:savedSalt,iv:b64(iv),ciphertext:b64(cipher)};
+  const iv=crypto.getRandomValues(new Uint8Array(12)),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,pk.bytes);
+  return {format:'portfolio-tracker-gist-v1',encrypted:true,...(pk.gz?{compression:'gzip'}:{}),kdf:'PBKDF2-SHA256-310000',cipher:'AES-256-GCM',salt:savedSalt,iv:b64(iv),ciphertext:b64(cipher)};
 }
 async function saveGistSettings(){
   gistAutoSync=!!$('gistAutoToggle')?.checked;gistEncryptionEnabled=!!$('gistEncryptToggle')?.checked;
@@ -4680,15 +4685,15 @@ async function changeGistPassword(){
     let plain;
     try{plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(current.envelope.iv)},oldKey,unb64(current.envelope.ciphertext));}
     catch(_){throw new Error('Původní heslo není správné. Heslo nebylo změněno.');}
-    const payload=JSON.parse(new TextDecoder().decode(plain));
+    const payload=await gistUnpack(new Uint8Array(plain),current.envelope.compression==='gzip');
     const token=await getGistWriteToken(payload);
     const salt=crypto.getRandomValues(new Uint8Array(16));
     const newKey=await deriveGistKey(newPassword,salt);
     const iv=crypto.getRandomValues(new Uint8Array(12));
-    const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},newKey,new TextEncoder().encode(JSON.stringify(payload)));
-    const envelope={format:'portfolio-tracker-gist-v1',encrypted:true,kdf:'PBKDF2-SHA256-310000',cipher:'AES-256-GCM',salt:b64(salt),iv:b64(iv),ciphertext:b64(cipher)};
+    const pk=await gistPack(payload);const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},newKey,pk.bytes);
+    const envelope={format:'portfolio-tracker-gist-v1',encrypted:true,...(pk.gz?{compression:'gzip'}:{}),kdf:'PBKDF2-SHA256-310000',cipher:'AES-256-GCM',salt:b64(salt),iv:b64(iv),ciphertext:b64(cipher)};
     const envelopeText=JSON.stringify(envelope);
-    if(new Blob([envelopeText]).size>950000)throw new Error('Data jsou příliš velká pro jeden Gist JSON soubor (limit GitHubu je přibližně 1 MB).');
+    if(new Blob([envelopeText]).size>950000)throw new Error('Data jsou i po komprimaci příliš velká pro jeden Gist soubor (limit je přibližně 1 MB). Zkus smazat starou historii AI konverzace.');
     const r=await fetch(GIST_API,{method:'PATCH',headers:{'Accept':'application/vnd.github+json','Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},body:JSON.stringify({files:{[current.fileName||'portfolio_tracker_sync.json']:{content:envelopeText}}})});
     if(!r.ok){const msg=await r.text();throw new Error('GitHub PATCH '+r.status+': '+msg.slice(0,220));}
     const result=await r.json();
@@ -4737,9 +4742,11 @@ async function pushGistData(silent=false,force=false){
       }catch(e){if(!(force&&isBackup))throw e;}
     }
     const token=await getGistWriteToken(existingPayload);
-    const envelope=await makeGistEnvelope(collectGistData(),token);
+    let envelope=await makeGistEnvelope(collectGistData(true),token);
     const fileName=current.fileName||'portfolio_tracker_sync.json';
-    const envelopeText=JSON.stringify(envelope);if(new Blob([envelopeText]).size>950000)throw new Error('Data jsou příliš velká pro jeden Gist JSON soubor (limit GitHubu je přibližně 1 MB).');
+    let envelopeText=JSON.stringify(envelope);
+    if(new Blob([envelopeText]).size>950000){envelope=await makeGistEnvelope(collectGistData(false),token);envelopeText=JSON.stringify(envelope);} // příliš velké → bez cache cen
+    if(new Blob([envelopeText]).size>950000)throw new Error('Data jsou i po komprimaci příliš velká pro jeden Gist soubor (limit je přibližně 1 MB). Zkus smazat starou historii AI konverzace.');
     gistRememberOwnHash(gistHash(envelopeText)); // ještě před odesláním – kdyby odpověď GitHubu nedorazila, zápis poznáme jako vlastní
     const r=await fetch(GIST_API,{method:'PATCH',headers:{'Accept':'application/vnd.github+json','Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},body:JSON.stringify({files:{[fileName]:{content:envelopeText}}})});
     if(!r.ok){const msg=await r.text();throw new Error('GitHub PATCH '+r.status+': '+msg.slice(0,220));}
@@ -4764,7 +4771,7 @@ async function pullGistData(){
 }
 function initGistSync(){gistAutoSync=read(GIST_AUTO_KEY,true)!==false;gistEncryptionEnabled=read(GIST_ENCRYPT_KEY,false)===true;loadGistSettingsUI();}
 async function bootstrapGistCredentials(){
-  try{const current=await gistReadEnvelope();if(!current.envelope||current.envelope.format!=='portfolio-tracker-gist-v1')return;let payload;if(current.envelope.encrypted){payload=await decryptGistEnvelope(current.envelope);if(!gistEncryptionEnabled){gistEncryptionEnabled=true;write(GIST_ENCRYPT_KEY,true);try{loadGistSettingsUI();}catch(_){}}}else payload=current.envelope.payload;if(payload?.githubToken)gistTokenMemory=payload.githubToken;}catch(e){console.warn('Gist credential bootstrap:',e.message);}
+  try{const current=await gistReadEnvelope();if(!current.envelope||current.envelope.format!=='portfolio-tracker-gist-v1')return;let payload;if(current.envelope.encrypted){payload=await decryptGistEnvelope(current.envelope);if(!gistEncryptionEnabled){gistEncryptionEnabled=true;write(GIST_ENCRYPT_KEY,true);try{loadGistSettingsUI();}catch(_){}}}else payload=await decryptGistEnvelope(current.envelope);if(payload?.githubToken)gistTokenMemory=payload.githubToken;}catch(e){console.warn('Gist credential bootstrap:',e.message);}
 }
 
 // --- GEMINI AI ASISTENT LOGIKA ---
