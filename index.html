@@ -1462,7 +1462,7 @@ function addCashToRows(rows){
   return rows.map(r=>{
     let c=0;
     series.forEach((s,i)=>{const v=s.m.get(r.date);if(v!==undefined)last[i]=v;c+=last[i]*s.r;});
-    return {...r,value:r.value+c,invested:r.invested+c,cash:c};
+    return {...r,value:r.value+c,invested:r.invested+c,investedShown:(r.investedShown??Math.max(0,r.invested))+c,cash:c};
   });
 }
 
@@ -2261,14 +2261,20 @@ function buildHistoryTimeline(onlyTicker=null){
     const v=fxL[c](d);
     return v>0?v:(getRateToCZK(c)||0);
   };
-  let ti=0,invested=0,buys=0;
+  let ti=0,invested=0,investedS=0,buys=0;
+  // Krypto: zobrazený „vklad“ = pořizovací cena držených pozic (shodně s tabulkou), hodnota dnes = živé ceny a množství z tabulky.
+  const hasCrypto=!onlyTicker&&txs.some(t=>t.portfolio===CRYPTO_PORTFOLIO_ID);
+  const cAsset={};txs.forEach(t=>{if(t.portfolio===CRYPTO_PORTFOLIO_ID)cAsset[t.ticker]=t.disp;});
+  let ccAssets={},cCost={},cDates=[],ci=0,cCur=0,cReal=0;
+  if(hasCrypto){const cc=cryptoCalc();cc.assets.forEach(a=>ccAssets[a.asset]=a);cCost=cryptoCostByDate();cDates=Object.keys(cCost).sort();}
+  const cNom=hasCrypto?cryptoNominalCurrency():'CZK';
   for(let d=start;d<=today;d=addDaysISO(d,1)){
     while(ti<txs.length&&String(txs[ti].date).slice(0,10)<=d){
       const t=txs[ti++],c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0;
       const st=state[t.ticker]||(state[t.ticker]={qty:0});
-      const r=fxAt(c,d);
-      if(t.type==='BUY'){st.qty+=q;invested+=(q*p+f)*r;buys+=(q*p+f)*r;}
-      else if(t.type==='SELL'){st.qty=Math.max(0,st.qty-q);invested-=(q*p-f)*r;}
+      const r=fxAt(c,d),isC=t.portfolio===CRYPTO_PORTFOLIO_ID;
+      if(t.type==='BUY'){st.qty+=q;invested+=(q*p+f)*r;buys+=(q*p+f)*r;if(!isC)investedS+=(q*p+f)*r;}
+      else if(t.type==='SELL'){st.qty=Math.max(0,st.qty-q);invested-=(q*p-f)*r;if(!isC)investedS-=(q*p-f)*r;}
       st.lastPx=p;st.lastCur=c;
     }
     let value=0;
@@ -2285,10 +2291,19 @@ function buildHistoryTimeline(onlyTicker=null){
         if(!pseudo[tk])pseudo[tk]=buildPseudoSeries(tk,txs,today);
         price=pseudo[tk].look(d);cur=pseudo[tk].cur;estimated.add(tk);
       }
-      if(d===today){const q=prices[tk];if(q&&q.price>0){price=q.price;cur=(q.currency||cur).toUpperCase();}}
-      value+=st.qty*(price||0)*fxAt(cur,d);
+      let qtyNow=st.qty;
+      const ca=d===today&&cAsset[tk]?ccAssets[cAsset[tk]]:null;
+      if(ca){const pp=cryptoPriceOf(ca);if(pp.price>0){price=pp.price;cur=cNom;}qtyNow=ca.qty;}
+      else if(d===today){const q=prices[tk];if(q&&q.price>0){price=q.price;cur=(q.currency||cur).toUpperCase();}}
+      value+=qtyNow*(price||0)*fxAt(cur,d);
     }
-    if(d>=cap)rows.push({date:d,value,invested,buys});
+    if(hasCrypto){while(ci<cDates.length&&cDates[ci]<=d){const z=cCost[cDates[ci++]];cCur=z.c;cReal=z.r;}}
+    const cryptoCost=hasCrypto?cCur*fxAt(cNom,d):undefined;
+    // Krypto: investováno pro výpočet zisku/výnosů = pořizovací cena − realizovaný zisk (= nákupy − tržby spárované s držbou),
+    // takže value − invested = realizovaný + nerealizovaný zisk a prodeje bez nakoupené držby (přesuny do hw peněženky) zisk neovlivní.
+    const investedFlow=hasCrypto?investedS+(cCur-cReal)*fxAt(cNom,d):invested;
+    const investedShown=hasCrypto?Math.max(0,investedS)+cryptoCost:Math.max(0,invested);
+    if(d>=cap)rows.push({date:d,value,invested:investedFlow,buys,investedShown,cryptoCost});
   }
   // Uzavřená pozice: graf končí dnem posledního prodeje (dál už není co zobrazovat).
   if(onlyTicker&&state[onlyTicker]&&state[onlyTicker].qty<1e-10){
@@ -2373,7 +2388,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   if(histErrors.length)status+=`<div class="notice">Historii se nepodařilo načíst pro: <b>${histErrors.map(esc).join('; ')}</b>. Tlačítkem „Načíst historická data“ to můžete zkusit znovu, načtené instrumenty se zachovají. U chybějících kurzů se použije dnešní kurz.</div>`;
   if(!histLoading&&estimated.length)status+=`<div class="notice">Pro <b>${estimated.map(esc).join(', ')}</b> chybí historické ceny, hodnota je odhadnuta lineárně mezi cenami transakcí a dnešní cenou. Klikněte na „Načíst historická data“ (nebo načtěte jen tuto pozici v Nastavení).</div>`;
   if(metric==='compare'&&!histData.sp500?.series?.length&&!histLoading)status+=`<div class="notice">Historie indexu S&P 500 není dostupná. Zkuste znovu načíst historická data.</div>`;
-  if(allRows.some(r=>r.invested<-1))status+=`<div class="hint" style="margin-bottom:10px">ℹ️ Od jistého data jsou tržby z prodejů vyšší než součet nákupů (zisky už byly vybrány). „Čistě investováno“ se proto v grafu zobrazuje minimálně jako 0; zisk a výnosy se přitom počítají z původních peněžních toků, takže jsou správně.</div>`;
+  if(allRows.some(r=>r.cryptoCost!==undefined))status+=`<div class="hint" style="margin-bottom:10px">ℹ️ U kryptoměn graf zobrazuje <b>pořizovací cenu držených pozic</b> (shodně s tabulkou pozic) a dnešní hodnotu z aktuálních cen. „Zisk celkem“ a výnosy se počítají z peněžních toků (nákupy − prodeje), takže zahrnují i už realizované zisky.</div>`;
   if(histData.updated&&!histLoading)status+=`<div class="hint" style="margin-bottom:10px">Historická data načtena: ${new Date(histData.updated).toLocaleString('cs-CZ')}</div>`;
   const statusEl=targetId==='histChart'&&$('histStatus');if(statusEl)statusEl.innerHTML=status;
   if(!allRows.length){const cardsEl=$('histCards');if(cardsEl)cardsEl.innerHTML='';root.innerHTML='<div class="empty">Žádné transakce pro zobrazení historie.</div>';if(targetId==='histChart')renderMonthlyReturns([]);return;}
@@ -2383,6 +2398,8 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   const rows=histFilterRows(allRows,isOv?ovRange:histRange);
   const conv=v=>convertToBase(v,'CZK');
   const first=rows[0],last=rows.at(-1);
+  const invShown=r=>r.investedShown??Math.max(0,r.invested);
+  const invLabel=first.cryptoCost!==undefined?(activePortfolio==='CRYPTO'?'Pořizovací cena':'Investováno (krypto: pořiz. cena)'):'Čistě investováno';
   const profitOf=r=>r.value-r.invested,pctOf=r=>r.buys>0?profitOf(r)/r.buys*100:0;
   const dProfit=profitOf(last)-profitOf(first),dValue=last.value-first.value;
   const sg=v=>v>0?'+':'';
@@ -2391,7 +2408,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   const cardsEl=targetId==='histChart'&&$('histCards');
   if(cardsEl)cardsEl.innerHTML=
     card(posSel?'Hodnota pozice':'Hodnota pozic',money(conv(last.value),baseCurrency),posSel?esc(posSel)+' · '+last.date:last.date)+
-    card('Čistě investováno',money(conv(Math.max(0,last.invested)),baseCurrency),last.invested<0?'vklady již vybrány zpět (zisk vybrán)':'nákupy − tržby z prodejů')+
+    card(invLabel,money(conv(invShown(last)),baseCurrency),last.cryptoCost!==undefined?(activePortfolio==='CRYPTO'?'průměrná nákupní cena držených pozic':'akcie: nákupy − tržby · krypto: pořizovací cena'):'nákupy − tržby z prodejů')+
     card('Zisk celkem',sg(profitOf(last))+money(conv(profitOf(last)),baseCurrency),sg(pctOf(last))+fmt(pctOf(last),2)+' % z nakoupeného',cls(profitOf(last)))+
     card('Změna zisku za období',sg(dProfit)+money(conv(dProfit),baseCurrency),`${first.date} → ${last.date}`,cls(dProfit));
 
@@ -2418,11 +2435,11 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
     });
   }
   const defs=metric==='value'
-    ?[{k:'value',name:cashOn?'Hodnota vč. hotovosti':(posSel?'Hodnota pozice '+posSel:'Hodnota pozic'),color:'#54d2d8',area:true},{k:'invested',name:cashOn?'Čistě investováno vč. hotovosti':'Čistě investováno',color:'#9fb3d1',dash:true}]
+    ?[{k:'value',name:cashOn?'Hodnota vč. hotovosti':(posSel?'Hodnota pozice '+posSel:'Hodnota pozic'),color:'#54d2d8',area:true},{k:'invested',name:cashOn?invLabel+' vč. hotovosti':invLabel,color:'#9fb3d1',dash:true}]
     :metric==='profit'?[{k:'profit',name:'Zisk / ztráta',area:true}]
     :metric==='compare'?[{k:'portfolioReturn',name:posSel?esc(posSel):'Moje portfolio',color:'#54d2d8',area:true},{k:'sp500Return',name:'S&P 500',color:'#f0b35a',dash:true}]
     :[{k:'pct',name:'Výnos z nakoupeného',area:true}];
-  const data=rows.map(r=>({date:r.date,cash:conv(r.cash||0),value:conv(r.value),invested:conv(Math.max(0,r.invested)),profit:conv(profitOf(r)),pct:pctOf(r),portfolioReturn:comparisonByDate[r.date]?.portfolio??0,sp500Return:comparisonByDate[r.date]?.sp500??null}));
+  const data=rows.map(r=>({date:r.date,cash:conv(r.cash||0),value:conv(r.value),invested:conv(invShown(r)),profit:conv(profitOf(r)),pct:pctOf(r),portfolioReturn:comparisonByDate[r.date]?.portfolio??0,sp500Return:comparisonByDate[r.date]?.sp500??null}));
   const endVal=data.at(-1)[defs[0].k];
   defs.forEach(d=>{if(!d.color)d.color=endVal>=0?'#3ad39b':'#ff7884';});
   const isPct=metric==='pct'||metric==='compare';
@@ -3355,7 +3372,7 @@ function cryptoNormTx(o,nom){
   const k=a>0&&b>0?a/b:convAmt(1,cur,nom);
   return {...o,price:(o.price||0)*k,subtotal:(o.subtotal||0)*k,total:(o.total||0)*k,fee:(o.fee||0)*k};
 }
-function cryptoCalc(){
+function cryptoCalc(onStep){
   const ord={mig_out:0,buy:1,conv_in:1,income:1,transfer_in:1,neutral:1,sell:2,conv_out:2,transfer_out:2,mig_in:3};
   const nomCur=cryptoNominalCurrency();
   const list=cryptoTx.map(o=>({o,t:cryptoNormTx(o,nomCur),k:cryptoKind(o)}));
@@ -3383,10 +3400,18 @@ function cryptoCalc(){
     else if(k==='transfer_out'){const cov=q>0?Math.min(1,s.qty/q):0;s.cost=Math.max(0,s.cost-avg*q*cov);s.qty=Math.max(0,s.qty-q);}
     else if(k==='mig_out'){const cov=q>0?Math.min(1,s.qty/q):0;carry=avg*q*cov;s.cost=Math.max(0,s.cost-carry);s.qty=Math.max(0,s.qty-q);}
     else if(k==='mig_in'){s.qty+=q;s.cost+=(carry!==null?carry:val);carry=null;}
+    if(onStep)onStep(String(t.ts).slice(0,10),st);
   }
   const assets=Object.values(st);
   assets.forEach(s=>{if(s.qty<1e-9){s.qty=0;s.cost=0;}});
   return {assets,sorted:list.map(x=>x.o),rpl,fiatIn,fiatOut,fees,income};
+}
+// Průběh pořizovací ceny držených kryptoaktiv podle dnů – stejným výpočtem (průměrná cena) jako tabulka pozic,
+// takže poslední bod grafu přesně odpovídá „Investováno“ v tabulce.
+function cryptoCostByDate(){
+  const m={};
+  cryptoCalc((d,st)=>{let c=0,r=0;for(const k in st){if(st[k].qty>=1e-9)c+=st[k].cost;r+=st[k].realized;}m[d]={c,r};});
+  return m;
 }
 function cryptoNominalCurrency(){
   const counts={};
