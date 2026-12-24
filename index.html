@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b1220">
 <script>try{var __t=localStorage.getItem("portfolio_tracker_theme");if(__t)document.documentElement.setAttribute("data-theme",__t);}catch(e){}</script>
-<title>Portfolio Tracker 2.1.0 s AI Asistentem</title>
+<title>Portfolio Tracker 2.1.2 s AI Asistentem</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1220;--panel:#111d30;--panel2:#172740;--line:#293c57;--text:#eaf1fb;--muted:#9aabc1;--green:#35d39a;--red:#ff7884;--blue:#72adff;--amber:#f4c36c;
 --accent:var(--green);--on-accent:#071b14;--accent-hover:#2bc189;--strong:#fff;--glow:#203a5c;
@@ -133,6 +133,10 @@ tbody tr:hover{background:color-mix(in srgb,var(--blue) 4%,transparent)}
 .swatch{width:10px;height:10px;border-radius:3px;box-shadow:0 0 0 3px #ffffff0b}
 .legenditem small{color:var(--muted)}
 .legendcopy{min-width:0}
+.legendsubs{display:grid;gap:4px;padding:0 9px 6px 30px}
+.legendsub{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;font-size:12px}
+.legendsub span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.legendsub span+span{color:var(--muted);text-align:right}
 .legendtop{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .legendbar{height:4.5px;background:var(--track);border-radius:9px;overflow:hidden;margin-top:6px}
 .legendbar span{display:block;height:100%;border-radius:9px}
@@ -826,7 +830,7 @@ table.compact th{padding:9px 12px}
 </div>
 
 <div id="modalRoot"></div>
-<div class="foot">Portfolio Tracker 2.1.0 · Víceportfoliový systém s Gemini AI</div>
+<div class="foot">Portfolio Tracker 2.1.2 · Víceportfoliový systém s Gemini AI</div>
 </main>
 
 <script>
@@ -1819,11 +1823,24 @@ function taxCryptoNote(allTax){
   const u=allTax.unmatchedCrypto||[];
   return u.length?`<div class="notice" style="margin-bottom:12px">U prodejů krypto (<b>${u.map(esc).join(', ')}</b>) nebyly ve FIFO nalezeny dostatečné nákupy – chybějící část má nákladovou cenu 0 Kč. Typicky jde o coiny ze stakingu, konverzí nebo převodů mezi peněženkami, daň u nich může být nadhodnocená.</div>`:'';
 }
-function taxYearSummary(sales){
-  const years={};
+// Všechny roky od první transakce (i bez prodejů) po letošní.
+function taxAllYears(pf){
+  const all=!pf||pf==='ALL';
+  const d=(all?tx:tx.filter(t=>(t.portfolio||'')===pf)).map(t=>String(t.date||''));
+  if(all||pf===CRYPTO_PORTFOLIO_ID)cryptoTx.forEach(t=>d.push(String(t.ts||'')));
+  const ys=d.map(x=>+x.slice(0,4)).filter(y=>y>1900);
+  if(!ys.length)return [];
+  const out=[],last=Math.max(new Date().getFullYear(),...ys);
+  for(let y=Math.min(...ys);y<=last;y++)out.push(String(y));
+  return out;
+}
+function taxYearSummary(sales,allYears=[]){
+  const years={},blank=year=>({year,income:0,taxGain:0,taxLoss:0,exemptTime:0,exemptValue:0,exemptGain:0});
+  allYears.forEach(k=>years[k]=blank(k));
   sales.forEach(x=>{
-    const y=years[x.year]??(years[x.year]={year:x.year,taxGain:0,taxLoss:0,exemptGain:0});
-    if(x.exempt)y.exemptGain+=x.gain;
+    const y=years[x.year]??(years[x.year]=blank(x.year));
+    y.income+=x.gross;
+    if(x.exempt){y.exemptGain+=x.gain;if(x.exemptBy==='value')y.exemptValue+=x.gain;else y.exemptTime+=x.gain;}
     else if(x.gain>=0)y.taxGain+=x.gain;else y.taxLoss+=-x.gain;
   });
   return Object.values(years).sort((a,b)=>b.year.localeCompare(a.year)).map(y=>{
@@ -1835,17 +1852,17 @@ function taxYearSummary(sales){
 let taxPortfolio='ALL';
 function taxSalesFor(sales,pf){return !pf||pf==='ALL'?sales:sales.filter(x=>(x.portfolio||'')===pf);}
 function taxReportRows(pf=taxPortfolio){
-  const all=computeTaxSales(),missingFx=all.missingFx,sales=taxSalesFor(all.sales,pf),years=taxYearSummary(sales);
+  const all=computeTaxSales(),missingFx=all.missingFx,sales=taxSalesFor(all.sales,pf),years=taxYearSummary(sales,taxAllYears(pf));
   const headers=['Rok','Datum prodeje','Portfolio','Ticker','Měna','Množství','Datum nákupu FIFO','Příjem CZK','Náklady CZK','Zisk / ztráta CZK','Osvobozeno','Zdanitelný zisk','Zdanitelná ztráta'];
   const rows=sales.slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(r=>[
-    r.year,r.date,portfolioShort(r.portfolio||''),r.ticker,r.currency,r.qty,r.buyDate||'',r.proceeds,r.cost,r.gain,r.exempt?'Ano':'Ne',!r.exempt&&r.gain>0?r.gain:0,!r.exempt&&r.gain<0?-r.gain:0
+    r.year,r.date,portfolioShort(r.portfolio||''),r.ticker,r.currency,r.qty,r.buyDate||'',r.proceeds,r.cost,r.gain,r.exempt?(r.exemptBy==='value'?'Hodnotový test':'Časový test'):'Ne',!r.exempt&&r.gain>0?r.gain:0,!r.exempt&&r.gain<0?-r.gain:0
   ]);
   return {headers,rows,years,missingFx};
 }
 function csvCell(v){const x=String(v??'');return /[;"\r\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x;}
 function openTaxExportModal(){
-  const years=taxYearSummary(computeTaxSales().sales);
-  if(!years.length){alert('Zatím nejsou žádné realizované prodeje k exportu.');return;}
+  const years=taxYearSummary(computeTaxSales().sales,taxAllYears(taxPortfolio));
+  if(!years.length){alert('Zatím nejsou žádné transakce k exportu.');return;}
   $('modalRoot').innerHTML=`<div class="modalback" id="taxExportBack" onclick="if(event.target.id==='taxExportBack')closeModal()"><div class="modal" style="width:min(420px,100%)">
     <div class="panelhead"><h2>Export daňového reportu</h2><button class="btn" type="button" onclick="closeModal()">✕</button></div>
     <form class="formgrid" onsubmit="confirmTaxExport(event)">
@@ -1881,8 +1898,8 @@ function exportTaxReport(format,year,pf){
     report.rows=report.rows.filter(r=>String(r[0])===String(year));
     report.years=report.years.filter(y=>String(y.year)===String(year));
   }
-  const yearHeaders=['Rok','Zdanitelné zisky CZK','Zdanitelné ztráty CZK','Osvobozeno CZK','Základ daně CZK','Daň 15 % CZK'];
-  const yearRows=report.years.map(y=>[y.year,y.taxGain,y.taxLoss,y.exemptGain,y.base,y.tax]);
+  const yearHeaders=['Rok','Příjmy (hrubé) CZK','Zdanitelné zisky CZK','Zdanitelné ztráty CZK','Osvobozeno – časový test CZK','Osvobozeno – hodnotový test CZK','Základ daně CZK','Daň 15 % CZK'];
+  const yearRows=report.years.map(y=>[y.year,y.income,y.taxGain,y.taxLoss,y.exemptTime,y.exemptValue,y.base,y.tax]);
   const stamp=(year&&year!=='ALL'?year+'_':'')+localISODate();
   if(format==='csv'){
     const lines=['REPORT DANĚ Z PRODEJŮ CENNÝCH PAPÍRŮ','Souhrn po letech',yearHeaders.join(';'),...yearRows.map(r=>r.map(csvCell).join(';')),'','Detail prodejů',report.headers.join(';'),...report.rows.map(r=>r.map(csvCell).join(';'))];
@@ -1925,29 +1942,31 @@ function renderTax(){
   if(!$('taxYears'))return;
   const allTax=computeTaxSales(),missingFx=allTax.missingFx;
   const sales=taxSalesFor(allTax.sales,taxPortfolio);
-  const years=taxYearSummary(sales);
+  const years=taxYearSummary(sales,taxAllYears(taxPortfolio));
   $('taxWarn').innerHTML=taxCryptoNote(allTax)+((allTax.approxFx||[]).length?`<div class="notice" style="margin-bottom:12px">Pro měnu <b>${allTax.approxFx.map(esc).join(', ')}</b> nejsou načtena historická data kurzů, proto se u části prodejů a nákupů použil aktuální kurz. Načtěte historii tlačítkem „Načíst historická data“ (záložka Historie / Nastavení), pak se přepočet provede kurzem ke dni transakce.</div>`:'')+(missingFx.length?`<div class="notice" style="margin-bottom:12px">Chybí kurz pro měnu: <b>${missingFx.map(esc).join(', ')}</b>. Klikněte na „Aktualizovat ceny“, jinak se tyto prodeje do CZK nepřepočtou správně.</div>`:'');
   if(!years.length){
-    $('taxYears').innerHTML='<div class="empty">Zatím nejsou žádné realizované prodeje.</div>';
+    $('taxYears').innerHTML='<div class="empty">Zatím nejsou žádné transakce.</div>';
     $('taxYearSelect').innerHTML='';$('taxCards').innerHTML='';$('taxDetail').innerHTML='';if($('taxByPortfolio'))$('taxByPortfolio').innerHTML='';return;
   }
   if(!years.some(y=>y.year===taxYear))taxYear=years[0].year;
   const cls=v=>v>0?'positive':v<0?'negative':'';
   const m=v=>fmt(v,2)+' CZK';
-  $('taxYears').innerHTML=`<table><thead><tr><th>Rok</th><th>Zdanitelné zisky</th><th>Zdanitelné ztráty</th><th>Osvobozeno</th><th>Základ daně</th><th>Daň 15 %</th></tr></thead><tbody>${years.map(y=>`<tr style="cursor:pointer${y.year===taxYear?';background:var(--inner)':''}" onclick="taxYear='${y.year}';renderTax()"><td><b>${y.year}</b></td><td class="positive">${m(y.taxGain)}</td><td class="negative">${y.taxLoss?'−'+m(y.taxLoss):m(0)}</td><td>${m(y.exemptGain)}</td><td>${m(y.base)}</td><td><b>${m(y.tax)}</b></td></tr>`).join('')}</tbody></table>`;
+  $('taxYears').innerHTML=`<table><thead><tr><th>Rok</th><th>Příjmy (hrubé)</th><th>Zdanitelné zisky</th><th>Zdanitelné ztráty</th><th>Osvobozeno: časový test</th><th>Osvobozeno: hodnotový test</th><th>Základ daně</th><th>Daň 15 %</th></tr></thead><tbody>${years.map(y=>`<tr style="cursor:pointer${y.year===taxYear?';background:var(--inner)':''}" onclick="taxYear='${y.year}';renderTax()"><td><b>${y.year}</b></td><td>${m(y.income)}</td><td class="positive">${m(y.taxGain)}</td><td class="negative">${y.taxLoss?'−'+m(y.taxLoss):m(0)}</td><td>${m(y.exemptTime)}</td><td>${m(y.exemptValue)}</td><td>${m(y.base)}</td><td><b>${m(y.tax)}</b></td></tr>`).join('')}</tbody></table>`;
   $('taxYearSelect').innerHTML=years.map(y=>`<option value="${y.year}"${y.year===taxYear?' selected':''}>${y.year}</option>`).join('');
   const y=years.find(v=>v.year===taxYear);
   $('taxCards').innerHTML=[
     ['Zdanitelný zisk (po ztrátách)',m(y.base),'zisky − ztráty, min. 0'],
-    ['Osvobozeno (časový / hodnotový test)',m(y.exemptGain),'držení více než 3 roky nebo příjmy do 100 000 Kč'],
+    ['Příjmy z prodejů (hrubé)',m(y.income),'před odečtením nákladů'],
+    ['Osvobozeno: časový test',m(y.exemptTime),'držení více než 3 roky'],
+    ['Osvobozeno: hodnotový test',m(y.exemptValue),'roční příjmy do 100 000 Kč'],
     ['Daň k úhradě (15 %)',m(y.tax),'zaokrouhleno nahoru na celé Kč']
   ].map(c=>`<div class="card"><div class="label">${c[0]}</div><div class="value">${c[1]}</div><div class="sub">${c[2]}</div></div>`).join('');
   if($('taxByPortfolio')){
     const parts=taxPortfolio==='ALL'?allPortfolios().map(pf=>({pf,sum:taxYearSummary(sales.filter(x=>(x.portfolio||'')===pf.id&&x.year===taxYear))[0]})).filter(x=>x.sum):[];
-    $('taxByPortfolio').innerHTML=parts.length>1?`<div class="panelhead" style="margin-top:4px"><h3 style="margin:0;font-size:15px">Daň po portfoliích · ${esc(taxYear)}</h3></div><div class="tablewrap" style="margin-bottom:16px"><table><thead><tr><th>Portfolio</th><th>Zdanitelné zisky</th><th>Zdanitelné ztráty</th><th>Osvobozeno</th><th>Základ (samostatně)</th><th>Daň (samostatně)</th></tr></thead><tbody>${parts.map(({pf,sum})=>`<tr><td><b>${esc(portfolioName(pf.id))}</b></td><td class="positive">${m(sum.taxGain)}</td><td class="negative">${sum.taxLoss?'−'+m(sum.taxLoss):m(0)}</td><td>${m(sum.exemptGain)}</td><td>${m(sum.base)}</td><td>${m(sum.tax)}</td></tr>`).join('')}<tr style="background:var(--inner)"><td><b>Celkem (zisky a ztráty se započítají dohromady)</b></td><td class="positive">${m(y.taxGain)}</td><td class="negative">${y.taxLoss?'−'+m(y.taxLoss):m(0)}</td><td>${m(y.exemptGain)}</td><td>${m(y.base)}</td><td><b>${m(y.tax)}</b></td></tr></tbody></table></div>`:'';
+    $('taxByPortfolio').innerHTML=parts.length>1?`<div class="panelhead" style="margin-top:4px"><h3 style="margin:0;font-size:15px">Daň po portfoliích · ${esc(taxYear)}</h3></div><div class="tablewrap" style="margin-bottom:16px"><table><thead><tr><th>Portfolio</th><th>Příjmy (hrubé)</th><th>Zdanitelné zisky</th><th>Zdanitelné ztráty</th><th>Osvobozeno: časový test</th><th>Osvobozeno: hodnotový test</th><th>Základ (samostatně)</th><th>Daň (samostatně)</th></tr></thead><tbody>${parts.map(({pf,sum})=>`<tr><td><b>${esc(portfolioName(pf.id))}</b></td><td>${m(sum.income)}</td><td class="positive">${m(sum.taxGain)}</td><td class="negative">${sum.taxLoss?'−'+m(sum.taxLoss):m(0)}</td><td>${m(sum.exemptTime)}</td><td>${m(sum.exemptValue)}</td><td>${m(sum.base)}</td><td>${m(sum.tax)}</td></tr>`).join('')}<tr style="background:var(--inner)"><td><b>Celkem (zisky a ztráty se započítají dohromady)</b></td><td>${m(y.income)}</td><td class="positive">${m(y.taxGain)}</td><td class="negative">${y.taxLoss?'−'+m(y.taxLoss):m(0)}</td><td>${m(y.exemptTime)}</td><td>${m(y.exemptValue)}</td><td>${m(y.base)}</td><td><b>${m(y.tax)}</b></td></tr></tbody></table></div>`:'';
   }
   const rows=sales.filter(x=>x.year===taxYear).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
-  $('taxDetail').innerHTML=`<table><thead><tr><th>Datum prodeje</th><th>Instrument</th><th>Množství</th><th>Nákup (nejstarší)</th><th>Příjem</th><th>Náklady</th><th>Zisk / ztráta</th><th>Stav</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.date)}</td><td><span class="ticker" title="${esc(r.ticker)}">${esc(dispName(r.ticker))}</span><small class="muted" style="display:block">${esc(portfolioShort(r.portfolio||''))} · ${esc(r.currency)}</small></td><td>${fmt(r.qty,6)}</td><td>${r.buyDate?esc(r.buyDate):'—'}</td><td>${m(r.proceeds)}</td><td>${m(r.cost)}</td><td class="${cls(r.gain)}"><b>${r.gain>0?'+':''}${m(r.gain)}</b></td><td>${r.exempt?`<span class="asset-badge badge-etf">${r.exemptBy==='value'?'Osvobozeno (do 100 tis.)':'Osvobozeno'}</span>`:r.gain>=0?'<span class="asset-badge badge-crypto">Zdanitelné</span>':'<span class="asset-badge badge-cash">Ztráta</span>'}</td></tr>`).join('')}</tbody></table>`;
+  $('taxDetail').innerHTML=!rows.length?`<div class="empty">V roce ${esc(taxYear)} nebyly žádné prodeje.</div>`:`<table><thead><tr><th>Datum prodeje</th><th>Instrument</th><th>Množství</th><th>Nákup (nejstarší)</th><th>Příjem</th><th>Náklady</th><th>Zisk / ztráta</th><th>Stav</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.date)}</td><td><span class="ticker" title="${esc(r.ticker)}">${esc(dispName(r.ticker))}</span><small class="muted" style="display:block">${esc(portfolioShort(r.portfolio||''))} · ${esc(r.currency)}</small></td><td>${fmt(r.qty,6)}</td><td>${r.buyDate?esc(r.buyDate):'—'}</td><td>${m(r.proceeds)}</td><td>${m(r.cost)}</td><td class="${cls(r.gain)}"><b>${r.gain>0?'+':''}${m(r.gain)}</b></td><td>${r.exempt?`<span class="asset-badge badge-etf">${r.exemptBy==='value'?'Hodnotový test':'Časový test'}</span>`:r.gain>=0?'<span class="asset-badge badge-crypto">Zdanitelné</span>':'<span class="asset-badge badge-cash">Ztráta</span>'}</td></tr>`).join('')}</tbody></table>`;
 }
 
 
@@ -2588,6 +2607,8 @@ let allocationViewMode='donut';
 let allocationGroupMode='asset';
 let selectedDonutIdx=null;
 let lastAllocationData=[];
+let allocationOtherExpanded=false;
+let lastAllocationArgs=null;
 
 function setAllocationView(val){
   allocationViewMode=val;
@@ -2601,6 +2622,15 @@ function setAllocationGroup(val){
 }
 
 function selectDonutSlice(idx){
+  if(lastAllocationData[idx]?.key==='other-small'){
+    allocationOtherExpanded=!allocationOtherExpanded;
+    selectedDonutIdx=allocationOtherExpanded?idx:null;
+    const top=document.querySelector('#allocation .legend')?.scrollTop||0;
+    renderAllocation(...lastAllocationArgs);
+    const lg=document.querySelector('#allocation .legend');
+    if(lg){lg.scrollTop=top;lg.querySelector('.legend-other')?.focus({preventScroll:true});}
+    return;
+  }
   if(selectedDonutIdx===idx){
     selectedDonutIdx=null;
   }else{
@@ -2671,6 +2701,7 @@ function wrapTreemapWords(text, maxCharsPerLine, maxLines) {
 }
 
 function renderAllocation(h,total){
+  lastAllocationArgs=[h,total];
   const rawList=h.filter(x=>x.marketBase!==null&&x.marketBase>0);
   const pricedTotal=rawList.reduce((sum,x)=>sum+x.marketBase,0);
   if(!rawList.length||!pricedTotal){$('allocation').innerHTML='<div class="empty">Zatím nejsou načtené tržní ceny ani zůstatky hotovosti. Klikněte na Aktualizovat ceny.</div>';return;}
@@ -2696,23 +2727,24 @@ function renderAllocation(h,total){
     });
     list=Object.values(grouped).sort((a,b)=>b.marketBase-a.marketBase);
   }else{
-    const smallCrypto=rawList.filter(x=>x.assetType==='crypto'&&x.marketCZK!==null&&x.marketCZK<100);
-    const visible=rawList.filter(x=>!(x.assetType==='crypto'&&x.marketCZK!==null&&x.marketCZK<100));
-    list=visible.slice().sort((a,b)=>b.marketBase-a.marketBase).map(x=>({
+    const items=rawList.map(x=>({
       ...x,
       key:x.ticker,
       ticker:x.kind==='cash'?x.ticker:dispName(x.ticker),
       shortLabel:x.kind==='cash'?'CASH':dispName(x.ticker)
-    }));
-    if(smallCrypto.length){
-      const totalSmall=smallCrypto.reduce((a,x)=>a+x.marketBase,0);
-      list.push({ticker:'Ostatní',shortLabel:'OSTATNÍ',key:'crypto-other',assetType:'crypto',kind:'group',marketBase:totalSmall,count:smallCrypto.length,market:smallCrypto.reduce((a,x)=>a+(x.market||0),0),currency:cryptoNominalCurrency(),marketCZK:smallCrypto.reduce((a,x)=>a+(x.marketCZK||0),0)});
-      list.sort((a,b)=>b.marketBase-a.marketBase);
+    })).sort((a,b)=>b.marketBase-a.marketBase);
+    // Pozice pod 1 % se sloučí do „Ostatní“ (jen když jsou aspoň dvě).
+    const small=items.filter(x=>pct(x.marketBase,pricedTotal)<1);
+    list=items;
+    if(small.length>1){
+      list=items.filter(x=>pct(x.marketBase,pricedTotal)>=1);
+      list.push({ticker:'Ostatní',shortLabel:'OSTATNÍ',key:'other-small',kind:'group',marketBase:small.reduce((a,x)=>a+x.marketBase,0),count:small.length,children:small});
     }
   }
 
   const colorFor=(x,i)=>{
     if(allocationGroupMode==='type')return typeColorMap[x.assetType]||COLORS[i%COLORS.length];
+    if(x.key==='other-small')return '#64748b';
     if(x.kind==='cash')return '#e879f9';
     const idx=calc().holdings.findIndex(a=>a.ticker===(x.key||x.ticker));
     return COLORS[(idx<0?i:idx)%COLORS.length];
@@ -2731,6 +2763,11 @@ function renderAllocation(h,total){
   const legend=lastAllocationData.map((x,i)=>{
     const badgeClass='badge-'+(x.assetType||'akcie');
     const subCount=allocationGroupMode==='type'?` · ${x.count} ${x.count===1?'položka':x.count<5?'položky':'položek'}`:'';
+    if(x.key==='other-small'){
+      const open=allocationOtherExpanded;
+      const rows=open?x.children.map(c=>`<div class="legendsub"><span>${esc(c.ticker)}</span><span>${fmt(pct(c.marketBase,pricedTotal),2)} %</span><span>${money(c.marketBase,baseCurrency)}</span></div>`).join(''):'';
+      return `<div class="legenditem legend-other${selectedDonutIdx===i?' active':''}" role="button" tabindex="0" aria-expanded="${open}" onclick="selectDonutSlice(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectDonutSlice(${i})}" title="Klikněte pro ${open?'sbalení':'rozbalení'}"><span class="swatch" style="background:${x.color}"></span><div class="legendcopy"><div class="legendtop"><b>${open?'▾':'▸'} Ostatní (${x.count})</b><small>${fmt(x.share,2)} %</small></div><div class="legendbar"><span style="width:${Math.max(x.share,0.5)}%;background:${x.color}"></span></div><small>${money(x.marketBase,baseCurrency)} · pozice pod 1 %</small></div></div>`+(open?`<div class="legendsubs">${rows}</div>`:'');
+    }
     return `<div class="legenditem${selectedDonutIdx===i?' active':''}" onclick="selectDonutSlice(${i})" title="Klikněte pro zvýraznění: ${money(x.marketBase,baseCurrency)} (${fmt(x.share,2)} %)"><span class="swatch" style="background:${x.color}"></span><div class="legendcopy"><div class="legendtop"><b>${esc(x.ticker)}</b> <span class="asset-badge ${badgeClass}">${badgeMap[x.assetType]||'Akcie'}</span><small>${fmt(x.share,2)} %</small></div><div class="legendbar"><span style="width:${Math.max(x.share,0.5)}%;background:${x.color}"></span></div><small>${money(x.marketBase,baseCurrency)}${x.market&&x.currency!==baseCurrency?` · ${money(x.market,x.currency)}`:''}${subCount}</small></div></div>`;
   }).join('');
 
@@ -5223,19 +5260,28 @@ window.pt2Perf=function(){
 window.pt2Tax=function(){
   const el=$('taxAssist');if(!el)return;
   const ap=new Set(),L=[],open={};
-  [...applySplits(tx),...cryptoVirtualTx()].sort(txCmp).forEach(t=>{
+  // Krypto loty ze stejných pohybů jako v cryptoCalc (i konverze a odměny), aby seděly s drženým množstvím.
+  [...applySplits(tx),...cryptoHistoryTx()].sort(txCmp).forEach(t=>{
     const c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0,k=(t.portfolio||'')+'|'+t.ticker,a=open[k]??(open[k]=[]);
-    if(t.type==='BUY')a.push({tk:t.ticker,qty:q,u:(q*p+f)/(q||1)*(fxOnDate(c,t.date,ap)||getRateToCZK(c)||0),date:String(t.date).slice(0,10)});
+    if(t.type==='BUY')a.push({tk:t.ticker,asset:t.virtual?t.disp:null,pf:t.portfolio||'',c,qty:q,u:(q*p+f)/(q||1)*(fxOnDate(c,t.date,ap)||getRateToCZK(c)||0),date:String(t.date).slice(0,10)});
     else if(t.type==='SELL'){let r=q;while(r>1e-10&&a.length){const l=a[0],k2=Math.min(r,l.qty);l.qty-=k2;r-=k2;if(l.qty<1e-10)a.shift();}}
   });
-  const hp={};calc().holdings.forEach(h=>{if(h.qty>0&&h.marketCZK>0)hp[h.ticker]=h.marketCZK/h.qty;});
-  const nowCZK=tk=>hp[tk]||(prices[tk]?.price>0?prices[tk].price*(getRateToCZK((prices[tk].currency||'USD').toUpperCase())||0):0);
+  // Ceny nezávisle na vybraném portfoliu; krypto má vlastní zdroj cen (cryptoPrices, klíč bez „-USD“).
+  const cp={},cur=cryptoNominalCurrency();
+  cryptoCalc().assets.forEach(x=>{const p=cryptoPriceOf(x).price;if(x.qty>1e-9&&p>0)cp[x.asset]=p*(getRateToCZK(cur)||0);});
+  const isin={};tx.forEach(t=>{if(t.isin)isin[t.ticker]=t.isin;});
+  const nowCZK=l=>{
+    if(l.asset)return cp[l.asset]||0;
+    const q=prices[l.tk]||prices[isin[l.tk]];
+    return q?.price>0?q.price*(getRateToCZK((q.currency||customMeta[l.tk]?.currency||l.c).toUpperCase())||0):0;
+  };
+  const noPrice=new Set();
   const today=iso(),tT=new Date(today+'T12:00:00');
-  Object.values(open).forEach(a=>a.forEach(l=>{const u=nowCZK(l.tk);if(!(u>0))return;l.ex=addDaysISO(addYearsISO(l.date,3),1);l.left=Math.round((new Date(l.ex+'T12:00:00')-tT)/DAY);l.gain=(u-l.u)*l.qty;L.push(l);}));
+  Object.values(open).forEach(a=>a.forEach(l=>{if(!(l.qty>1e-9))return;const u=nowCZK(l);if(!(u>0)){noPrice.add(l.asset||l.tk);return;}l.val=u*l.qty;l.ex=addDaysISO(addYearsISO(l.date,3),1);l.left=Math.round((new Date(l.ex+'T12:00:00')-tT)/DAY);l.gain=(u-l.u)*l.qty;L.push(l);}));
   const soon=L.filter(l=>l.left>0&&l.left<=365).sort((a,b)=>a.left-b.left).slice(0,15);
-  const loss={};L.filter(l=>l.left>0&&l.gain<0).forEach(l=>loss[l.tk]=(loss[l.tk]||0)+l.gain);
+  const loss={};L.filter(l=>l.left>0&&l.gain<0).forEach(l=>{const g=loss[l.pf+'|'+l.tk]??(loss[l.pf+'|'+l.tk]={tk:l.asset||l.tk,pf:l.pf,qty:0,cost:0,val:0,gain:0});g.qty+=l.qty;g.cost+=l.u*l.qty;g.val+=l.val;g.gain+=l.gain;});
   const S=computeTaxSales(),yr=today.slice(0,4),Y=taxYearSummary(S.sales).find(z=>z.year===yr)||{base:0,tax:0,taxGain:0,taxLoss:0};
-  const lossTot=Object.values(loss).reduce((s,v)=>s-v,0),use=Math.min(lossTot,Y.base);
+  const lossTot=Object.values(loss).reduce((s,v)=>s-v.gain,0),use=Math.min(lossTot,Y.base);
   const gT=(S.grossByYear||{})[yr]||0,gC=(S.grossByYear||{})[yr+'|C']||0;
   el.innerHTML=`<div class="panelhead"><h2>Daňový asistent</h2><span class="pill">${yr} · všechna portfolia</span></div>
   <div class="cards"><div class="card"><div class="label">Zdanitelný zisk letos</div><div class="value">${cz(Y.base)}</div><div class="sub">daň ≈ ${cz(Y.tax)}</div></div>
@@ -5245,7 +5291,8 @@ window.pt2Tax=function(){
   <h3 style="margin:14px 0 8px">Lotů, které se osvobodí do 12 měsíců (3letý test)</h3>`
   +tbl(['Pozice','Osvobozeno od','Za dní','Ks','Nereal. zisk','Ušetřená daň'],soon.map(l=>tr([esc(dispName(l.tk)),l.ex,l.left,fmt(l.qty,4),`<span class="${l.gain>=0?'positive':'negative'}">${cz(l.gain)}</span>`,l.gain>0?cz(l.gain*TAX_RATE):'—'])))
   +'<h3 style="margin:14px 0 8px">Tax-loss harvesting: nerealizované ztráty (zdanitelné loty)</h3>'
-  +tbl(['Pozice','Nerealizovaná ztráta'],Object.entries(loss).sort((a,b)=>a[1]-b[1]).map(([k,v])=>tr([esc(dispName(k)),`<span class="negative">${cz(v)}</span>`])))
+  +tbl(['Pozice','Portfolio','Ks','Pořizovací cena','Aktuální hodnota','Nerealizovaná ztráta'],Object.values(loss).sort((a,b)=>a.gain-b.gain).map(v=>tr([esc(dispName(v.tk)),esc(portfolioShort(v.pf)),fmt(v.qty,6),cz(v.cost),cz(v.val),`<span class="negative">${cz(v.gain)}</span>`])))
+  +(noPrice.size?`<div class="notice" style="margin-top:10px">Bez aktuální ceny, a proto nezahrnuto: <b>${[...noPrice].map(x=>esc(dispName(x))).join(', ')}</b>. Klikněte na „Aktualizovat ceny“.</div>`:'')
   +'<p class="hint">Orientační výpočet (FIFO, kurzy z aplikace). Zohledněte wash-sale úvahy, poplatky a aktuální legislativu; nejde o daňové poradenství. Limit 100 000 Kč se týká hrubých příjmů (ne zisku); po jeho překročení se zdaní všechny prodeje, které neprošly časovým testem, takže prodej ztrátových lotů může osvobození zrušit.</p>';
 };
 
