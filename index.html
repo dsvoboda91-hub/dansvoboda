@@ -1249,14 +1249,77 @@ function getHistoryTransactions(){
 const histTx=()=>applySplits(tx).concat(cryptoVirtualTx());
 
 // ===== SPLITY AKCIÍ =====
+// Splity, které exporty brokerů neobsahují. Ruční nebo importovaný split téhož tickeru (±15 dní) má přednost.
+const KNOWN_SPLITS=[['AMZN','2022-06-06',20],['GOOG','2022-07-18',20],['GOOGL','2022-07-18',20],['TSLA','2022-08-25',3],['WMT','2024-02-26',3],['NVDA','2024-06-10',10],['NFLX','2025-11-17',10],
+  ['FRMM','2024-02-28',1/380]]; // FRMM: souhrn dvou reverzních splitů (1:20 a 1:19), odvozeno z exportu T212
+// Splity stažené automaticky z Yahoo. Priorita: ruční/importované > vestavěné > automatické.
+const AUTO_SPLITS_KEY=KEY+'_auto_splits';
+let autoSplitData=read(AUTO_SPLITS_KEY,null)||{list:[],checked:{},ignored:[]};
+let autoSplitBusy=false;
+const nearSplit=(a,t,d)=>String(a.ticker).toUpperCase()===t&&Math.abs(Date.parse(String(a.date).slice(0,10))-Date.parse(d))<=15*864e5;
+function allSplits(){
+  const out=splits.concat(KNOWN_SPLITS.filter(([t,d])=>!splits.some(x=>nearSplit(x,t,d))).map(([ticker,date,ratio])=>({ticker,date,ratio,builtin:true})));
+  autoSplitData.list.forEach(x=>{
+    if(autoSplitData.ignored.includes(x.ticker+'|'+x.date)||out.some(o=>nearSplit(o,x.ticker,x.date)))return;
+    // Starší splity, než má vestavěný záznam téhož tickeru, už jsou v něm zahrnuté.
+    if(KNOWN_SPLITS.some(([t,d])=>t===x.ticker&&x.date<=d))return;
+    out.push({...x,auto:true});
+  });
+  return out;
+}
+async function fetchSplitEvents(symbol){
+  const u=`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=10y&interval=1mo&events=split`;
+  const ways=[
+    ()=>fetchJSONLoose(`https://corsproxy.io/?url=${encodeURIComponent(u)}`,9000),
+    ()=>fetchJSONLoose(`https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,9000),
+    ()=>fetchJSONLoose(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,9000),
+    ()=>fetchJSONLoose(u,9000)
+  ];
+  for(const way of ways){
+    try{
+      const r=(await way())?.chart?.result?.[0];
+      if(!r)continue;
+      return Object.values(r.events?.splits||{}).map(e=>({date:new Date((e.date+(r.meta?.gmtoffset||0))*1000).toISOString().slice(0,10),ratio:e.numerator/e.denominator}));
+    }catch(_){}
+  }
+  return null;
+}
+async function autoUpdateSplits(){
+  if(autoSplitBusy)return;
+  autoSplitBusy=true;
+  try{
+    const first={},today=new Date().toISOString().slice(0,10),map=getSymbolMap();
+    tx.forEach(t=>{
+      const k=String(t.ticker||'').toUpperCase(),d=String(t.date||'').slice(0,10);
+      // Bez mapování jen dolarové tituly – jinde by samotný ticker mohl na Yahoo znamenat jinou firmu.
+      if(!k||(!map[k]&&String(t.currency||'').toUpperCase()!=='USD'))return;
+      if(!first[k]||d<first[k])first[k]=d;
+    });
+    let added=0;
+    for(const [ticker,from] of Object.entries(first)){
+      if(autoSplitData.checked[ticker]===today)continue;
+      const events=await fetchSplitEvents(map[ticker]||ticker.replace('.','-'));
+      if(!events)continue;
+      autoSplitData.checked[ticker]=today;
+      events.forEach(e=>{
+        // Malé poměry bývají úpravy po spin-offu, které počet kusů nemění.
+        if(!(e.ratio>=1.5||(e.ratio>0&&e.ratio<=0.67))||e.date<=from)return;
+        if(autoSplitData.list.some(x=>x.ticker===ticker&&x.date===e.date))return;
+        autoSplitData.list.push({id:'auto_'+ticker+'_'+e.date,ticker,date:e.date,ratio:splitNiceRatio(e.ratio)});added++;
+      });
+    }
+    write(AUTO_SPLITS_KEY,autoSplitData);
+    if(added)render();
+  }finally{autoSplitBusy=false;}
+}
+setTimeout(()=>autoUpdateSplits(),4000);
 function splitRatioFor(ticker,date){
   const tk=String(ticker||'').toUpperCase(),d=String(date||'').slice(0,10);let r=1;
-  for(const sp of splits)if(String(sp.ticker||'').toUpperCase()===tk&&d<String(sp.date).slice(0,10))r*=Number(sp.ratio)||1;
+  for(const sp of allSplits())if(String(sp.ticker||'').toUpperCase()===tk&&d<String(sp.date).slice(0,10))r*=Number(sp.ratio)||1;
   return r;
 }
 // Transakce před datem splitu se přepočtou na dnešní akcie (množství × poměr, cena ÷ poměr). Datum a hodnota zůstávají.
 function applySplits(list){
-  if(!splits.length)return list;
   return list.map(t=>{const r=splitRatioFor(t.ticker,t.date);return r===1?t:{...t,quantity:(+t.quantity||0)*r,price:(+t.price||0)/r,splitAdj:r};});
 }
 function splitLabel(r){r=Number(r);if(!(r>0))return '?';if(r>=1)return fmt(r,r%1?4:0)+' : 1';const inv=1/r;return '1 : '+fmt(inv,Math.abs(inv-Math.round(inv))<1e-6?0:4);}
@@ -1268,8 +1331,8 @@ function detectOversold(){
   return Object.values(out);
 }
 function showSplitsModal(msg=''){
-  const list=[...splits].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
-  const rows=list.map(sp=>`<tr><td>${esc(String(sp.date).slice(0,10))}</td><td><b>${esc(sp.ticker)}</b></td><td>${splitLabel(sp.ratio)}</td><td>${esc(sp.note||'')}</td><td><button class="btn sm" type="button" onclick="deleteSplit('${esc(sp.id)}')">✕</button></td></tr>`).join('');
+  const list=allSplits().filter(sp=>!sp.builtin||tx.some(t=>String(t.ticker).toUpperCase()===sp.ticker&&String(t.date).slice(0,10)<sp.date)).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  const rows=list.map(sp=>`<tr><td>${esc(String(sp.date).slice(0,10))}</td><td><b>${esc(sp.ticker)}</b></td><td>${splitLabel(sp.ratio)}</td><td>${esc(sp.builtin?'vestavěný':sp.auto?'automaticky (Yahoo)':sp.note||'')}</td><td>${sp.builtin?'':`<button class="btn sm" type="button" onclick="deleteSplit('${esc(sp.id)}')">✕</button>`}</td></tr>`).join('');
   const os=detectOversold();
   const warn=os.length?`<div class="notice" style="margin:10px 0">Prodeje převyšují držené množství u: <b>${os.map(o=>esc(o.ticker)+' ('+o.date+')').join(', ')}</b>. Může jít o chybějící split (nebo nenahraný starší nákup). Zadejte split níže.</div>`:'';
   $('modalRoot').innerHTML=`<div class="modalback" id="splitBack" onclick="if(event.target.id==='splitBack')closeModal()"><div class="modal"><div class="panelhead"><h2>Splity akcií</h2><button class="btn" type="button" onclick="closeModal()">✕</button></div>
@@ -1287,7 +1350,10 @@ function addSplit(){
   splits.push({id:'sp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),ticker:tk,date,ratio:splitNiceRatio(nw/old),note:'ručně'});
   save();render();showSplitsModal('Split přidán.');
 }
-function deleteSplit(id){splits=splits.filter(x=>x.id!==id);save();render();showSplitsModal('Split odstraněn.');}
+function deleteSplit(id){
+  const x=autoSplitData.list.find(y=>y.id===id);
+  if(x){autoSplitData.ignored.push(x.ticker+'|'+x.date);write(AUTO_SPLITS_KEY,autoSplitData);}
+  splits=splits.filter(x=>x.id!==id);save();render();showSplitsModal('Split odstraněn.');}
 
 // Řazení transakcí pro FIFO a historii: podle data, ve stejný den nejdřív nákupy, pak prodeje
 // (jinak by prodej zapsaný před nákupem ze stejného dne nenašel žádný lot).
@@ -3240,6 +3306,7 @@ async function updateSingleFX(currency){
 
 async function updateAll(onlyNew=false){
   if(busy)return;
+  autoUpdateSplits();
   busy=true;
   const btn=$('refreshBtn');
   if(btn){btn.disabled=true;btn.textContent='Aktualizuji…';}
@@ -4451,6 +4518,7 @@ async function impCommitStock(sel){
     splits.push({id:'sp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),ticker:sp.ticker,date:sp.date,ratio:sp.ratio,note:sp.note||''});addedSplits++;
   }
   impState=null;closeModal();save();render();
+  autoUpdateSplits();
   const msg=`Importováno ${added} transakcí${addedDiv?` a ${addedDiv} dividend`:''}${addedSplits?` a ${addedSplits} split(ů)`:''} (${B.short}).`;
   setStatus(msg,'ok');
   if(newTickers.size>0||newCurrencies.size>0){
