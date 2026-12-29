@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b1220">
 <script>try{var __t=localStorage.getItem("portfolio_tracker_theme");if(__t)document.documentElement.setAttribute("data-theme",__t);}catch(e){}</script>
-<title>Portfolio Tracker 2.1.2 s AI Asistentem</title>
+<title>Portfolio Tracker 2.2.0 s AI Asistentem</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1220;--panel:#111d30;--panel2:#172740;--line:#293c57;--text:#eaf1fb;--muted:#9aabc1;--green:#35d39a;--red:#ff7884;--blue:#72adff;--amber:#f4c36c;
 --accent:var(--green);--on-accent:#071b14;--accent-hover:#2bc189;--strong:#fff;--glow:#203a5c;
@@ -112,7 +112,8 @@ tbody tr:hover{background:color-mix(in srgb,var(--blue) 4%,transparent)}
 .donut-svg{position:absolute;inset:0;width:100%;height:100%;z-index:1;overflow:visible}
 .donut-slice{cursor:pointer;transition:opacity .15s, transform .2s ease;transform-origin:110px 110px}
 .donut-slice:hover{opacity:0.9}
-.donut-slice.active{transform:scale(1.045);stroke:var(--strong);stroke-width:1.5px}
+.donut-slice.active{transform:scale(1.045)}
+.donut-outline{fill:none;stroke:var(--strong);stroke-width:1.5px;stroke-linejoin:round;transform:scale(1.045);transform-origin:110px 110px;pointer-events:none}
 .donut-labels{position:absolute;inset:0;width:100%;height:100%;z-index:2;overflow:visible;pointer-events:none}.donut-label{fill:#fff;font-size:8px;font-weight:800;}.donut-label-pct{font-size:7px;font-weight:700}
 .tm-wrap{width:100%;padding:4px;filter:drop-shadow(0 10px 24px rgba(0,0,0,.4))}
 .tm-tile{cursor:pointer;transition:opacity .2s,filter .2s}
@@ -138,6 +139,7 @@ tbody tr:hover{background:color-mix(in srgb,var(--blue) 4%,transparent)}
 .legendsub span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .legendsub span+span{color:var(--muted);text-align:right}
 .legendtop{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.legend-meta{display:inline-flex;align-items:baseline;gap:8px;margin-left:auto;flex:none}.legend-meta>small{min-width:58px;text-align:right;white-space:nowrap}
 .legendbar{height:4.5px;background:var(--track);border-radius:9px;overflow:hidden;margin-top:6px}
 .legendbar span{display:block;height:100%;border-radius:9px}
 .share-cell{min-width:110px}
@@ -830,7 +832,7 @@ table.compact th{padding:9px 12px}
 </div>
 
 <div id="modalRoot"></div>
-<div class="foot">Portfolio Tracker 2.1.2 · Víceportfoliový systém s Gemini AI</div>
+<div class="foot">Portfolio Tracker 2.2.0 · Víceportfoliový systém s Gemini AI</div>
 </main>
 
 <script>
@@ -1558,6 +1560,9 @@ function renderHistory(){
 }
 
 
+let ovResizeTimer=null,ovLastWidth=0;
+if(window.ResizeObserver)window.addEventListener('DOMContentLoaded',()=>{const el=$('historyChart');if(el)new ResizeObserver(()=>{const w=el.clientWidth;if(!w||Math.abs(w-ovLastWidth)<8)return;ovLastWidth=w;clearTimeout(ovResizeTimer);ovResizeTimer=setTimeout(renderHistory,120);}).observe(el);});
+
 let cashHistoryRange='Y1';
 function setCashHistoryRange(range){cashHistoryRange=range;renderCash();}
 let cashShowGoal=true;
@@ -1717,6 +1722,17 @@ function confirmDeleteCash(id){
   $('confirmCashDelete').addEventListener('click',()=>{closeModal();deleteCash(id);});
 }
 
+// Denní časově vážený faktor: nákupy zvětšují základ, prodeje a převody se přičtou k hodnotě, dividendy jsou výnos.
+function twrFactor(p,r){
+  const flow=(r.invested-p.invested)-((r.adj||0)-(p.adj||0)),base=p.value+Math.max(0,flow);
+  return base>1?Math.max(.000001,(r.value+Math.max(0,-flow)+(r.div||0)-(p.div||0))/base):1;
+}
+function dividendsCZK(ticker){
+  return divPortList().filter(d=>!ticker||String(d.ticker).toUpperCase()===String(ticker).toUpperCase()).map(d=>{
+    const c=(d.currency||'CZK').toUpperCase(),date=String(d.date).slice(0,10);
+    return {date,v:divNet(d)*(c==='CZK'?1:(fxOnDate(c,date,new Set())||getRateToCZK(c)||0))};
+  }).sort((a,b)=>a.date.localeCompare(b.date));
+}
 function percentLabel(v){return v==null||!Number.isFinite(v)?'—':`${v>0?'+':''}${fmt(v,2)} %`;}
 function annualizedSimple(pl,basis,fromDate){
   if(!(basis>0)||!fromDate)return null;
@@ -1725,12 +1741,16 @@ function annualizedSimple(pl,basis,fromDate){
 }
 function realizedThrough(dateLimit){
   const lots={},out={pl:0,cost:0};
-  [...getFilteredTransactions()].filter(t=>String(t.date).slice(0,10)<=dateLimit).sort(txCmp).forEach(t=>{
+  [...getFilteredTransactions()].filter(t=>!t.virtual&&String(t.date).slice(0,10)<=dateLimit).sort(txCmp).forEach(t=>{
     const c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0;
     const lk=(t.portfolio||'')+'|'+t.ticker,arr=lots[lk]||(lots[lk]=[]);
     if(t.type==='BUY')arr.push({qty:q,unit:(q*p+f)/(q||1),currency:c});
     else if(t.type==='SELL'){let rem=q,matched=0;while(rem>1e-10&&arr.length){const lot=arr[0],take=Math.min(rem,lot.qty);matched+=convAmt(take*lot.unit,lot.currency,c);lot.qty-=take;rem-=take;if(lot.qty<1e-10)arr.shift();}const pl=q*p-f-matched;if(canConvertToBase(c))out.pl+=convertToBase(pl,c);if(canConvertToBase(c))out.cost+=convertToBase(matched,c);}
   });
+  if(activePortfolio==='ALL'||activePortfolio==='CRYPTO'){
+    const by=cryptoCostByDate(),last=Object.keys(by).filter(d=>d<=dateLimit).sort().pop(),c=cryptoCur();
+    if(last&&canConvertToBase(c)){out.pl+=convertToBase(by[last].r,c);out.cost+=convertToBase(by[last].rc,c);}
+  }
   return out;
 }
 function openCostThrough(dateLimit){
@@ -1759,30 +1779,22 @@ function getReturnBreakdown(a,realTotalBase,unrealTotalBase,totalPL_Base,realBas
   let ytdTotal=null,ytdReal=realizedYtd.pl-realizedBefore.pl,ytdRealBasis=Math.max(0,realizedYtd.cost-realizedBefore.cost),ytdUnreal=null,ytdUnrealBasis=null;
   // Když portfolio vzniklo až letos, není k dispozici řádek před 1. lednem.
   // V takovém případě použijeme první den investice jako výchozí bod místo nulového výnosu.
+  const divs=dividendsCZK(),inBase=l=>convertToBase(l.reduce((x,d)=>x+d.v,0),'CZK')||0;
+  const divAll=inBase(divs),divYtd=inBase(divs.filter(d=>d.date>=yearStart));
   if(ytdRows.length){
-    let factor=1,prev=startRow;
-    if(!prev){
-      const first=ytdRows[0];
-      if(first.invested>0)factor=first.value/first.invested;
-      prev=first;
-      ytdRows.slice(1).forEach(r=>{const flow=r.invested-prev.invested;const f=prev.value>0?Math.max(.000001,(r.value-flow)/prev.value):1;factor*=f;prev=r;});
-    }else{
-      ytdRows.forEach(r=>{const flow=r.invested-prev.invested;const f=prev.value>0?Math.max(.000001,(r.value-flow)/prev.value):1;factor*=f;prev=r;});
-    }
-    ytdTotal=(factor-1)*100;
     const endRow=ytdRows[ytdRows.length-1];
-    const pnlAtStart=startRow?(startRow.value-startRow.invested):0;
-    const pnlAtEnd=endRow.value-endRow.invested;
-    const ytdTotalPL=pnlAtEnd-pnlAtStart;
+    const ytdTotalPL=(endRow.value-endRow.invested)-(startRow?startRow.value-startRow.invested:0);
     ytdUnreal=ytdTotalPL-ytdReal;
     ytdUnrealBasis=Math.max(0,unrealBasisBase);
+    // Stejný typ výpočtu jako řádky nad tím: zisk ÷ pořizovací cena.
+    const basis=ytdRealBasis+ytdUnrealBasis;
+    if(basis>0)ytdTotal=(ytdTotalPL+divYtd)/basis*100;
   }
   const ytdRealPct=ytdRealBasis>0?ytdReal/ytdRealBasis*100:null;
   const ytdUnrealPct=ytdUnrealBasis>0&&ytdUnreal!==null?ytdUnreal/ytdUnrealBasis*100:null;
-  const realPct=realBasisBase>0?realTotalBase/realBasisBase*100:null,unrealPct=unrealBasisBase>0?unrealTotalBase/unrealBasisBase*100:null,totalBasis=realBasisBase+unrealBasisBase,totalPct=totalBasis>0?totalPL_Base/totalBasis*100:null;
-  const years=(Math.max(1,(new Date(today+'T12:00:00')-new Date(firstTx+'T12:00:00'))/86400000))/365.25;
-  const avg=(pl,basis)=>basis>0?pl/basis/years*100:null;
-  return {ytdEstimated:historyResult.estimated.length>0,estimatedTickers:historyResult.estimated,realPct,unrealPct,totalPct,ytdRealPct,ytdUnrealPct,ytdTotal,realPa:annualizedSimple(realTotalBase,realBasisBase,firstTx),unrealPa:annualizedSimple(unrealTotalBase,unrealBasisBase,firstTx),totalPa:avg(totalPL_Base,totalBasis)};
+  const realPct=realBasisBase>0?realTotalBase/realBasisBase*100:null,unrealPct=unrealBasisBase>0?unrealTotalBase/unrealBasisBase*100:null,totalBasis=realBasisBase+unrealBasisBase,totalPct=totalBasis>0?(totalPL_Base+divAll)/totalBasis*100:null;
+  const totalPa=window.pt2Xirr?window.pt2Xirr():null;
+  return {ytdEstimated:historyResult.estimated.length>0,estimatedTickers:historyResult.estimated,realPct,unrealPct,totalPct,ytdRealPct,ytdUnrealPct,ytdTotal,realPa:null,unrealPa:null,totalPa};
 }
 
 function render(){
@@ -1821,7 +1833,7 @@ function render(){
   if($('settingsBaseCurrency'))$('settingsBaseCurrency').value=baseCurrency;
   if($('snapshotPill'))$('snapshotPill').textContent=`V ${baseCurrency}`;
 
-  $('kpis').innerHTML=`<div class="card"><div class="label">Tržní hodnota (${baseCurrency})</div><div class="value">${total?money(total,baseCurrency):'—'}</div><div class="sub">${priced} z ${h.length} pozic oceněno</div></div><div class="card"><div class="label">Otevřené pozice</div><div class="value">${h.length}</div><div class="sub">Aktivní instrumenty</div></div><div class="card" style="padding:14px 16px"><div class="label" style="display:flex;justify-content:space-between;align-items:center"><span>Realizovaný &amp; Nereal. P/L</span>${(hasRealBase||hasUnrealBase)?`<span class="${totalPL_Base>=0?'positive':'negative'}" style="font-size:11px;font-weight:800">${totalPL_Base>=0?'+':''}${money(totalPL_Base,baseCurrency)}</span>`:''}</div><div class="pl-split"><div class="pl-box ${realState}"><div class="pl-box-lbl">${realState==='pos'?'▲':realState==='neg'?'▼':'•'} Realizovaný</div><div class="pl-box-val">${realized}</div></div><div class="pl-box ${unrealState}"><div class="pl-box-lbl">${unrealState==='pos'?'▲':unrealState==='neg'?'▼':'•'} Nerealizovaný</div><div class="pl-box-val">${unrealized}</div></div></div>${absSum>0?`<div class="pl-bar-wrap" title="Poměr realizovaného a nerealizovaného P/L"><div class="pl-bar-seg" style="width:${realPct.toFixed(1)}%;background:${realTotalBase>=0?'var(--green)':'var(--red)'}"></div><div class="pl-bar-seg" style="width:${unrealPct.toFixed(1)}%;background:${unrealTotalBase>=0?'#38bdf8':'#fb7185'}"></div></div>`:''}<div class="sub" style="margin-top:6px">${hasUnrealBase?`Nereal. v ${baseCurrency}: <b class="${unrealTotalBase>=0?'positive':'negative'}">${unrealTotalBase>=0?'+':''}${money(unrealTotalBase,baseCurrency)}</b>`:'FIFO, po měnách'}</div><div class="pl-return"><div class="pl-return-head"><span></span><span>Celkem</span><span>YTD</span><span>Průměr p.a.</span></div>${returnRows}</div><div class="pl-return-note">Procentní výnos je vztažený k nákladovému základu. YTD se počítá od začátku roku; pro přesný výsledek je potřeba načtená cenová historie všech pozic.</div></div><div class="card"><div class="label">Transakce</div><div class="value">${activeTx.length}</div><div class="sub">V tomto portfoliu</div></div>`;
+  $('kpis').innerHTML=`<div class="card"><div class="label">Tržní hodnota (${baseCurrency})</div><div class="value">${total?money(total,baseCurrency):'—'}</div><div class="sub">${priced} z ${h.length} pozic oceněno</div></div><div class="card"><div class="label">Otevřené pozice</div><div class="value">${h.length}</div><div class="sub">Aktivní instrumenty</div></div><div class="card" style="padding:14px 16px"><div class="label" style="display:flex;justify-content:space-between;align-items:center"><span>Realizovaný &amp; Nereal. P/L</span>${(hasRealBase||hasUnrealBase)?`<span class="${totalPL_Base>=0?'positive':'negative'}" style="font-size:11px;font-weight:800">${totalPL_Base>=0?'+':''}${money(totalPL_Base,baseCurrency)}</span>`:''}</div><div class="pl-split"><div class="pl-box ${realState}"><div class="pl-box-lbl">${realState==='pos'?'▲':realState==='neg'?'▼':'•'} Realizovaný</div><div class="pl-box-val">${realized}</div></div><div class="pl-box ${unrealState}"><div class="pl-box-lbl">${unrealState==='pos'?'▲':unrealState==='neg'?'▼':'•'} Nerealizovaný</div><div class="pl-box-val">${unrealized}</div></div></div>${absSum>0?`<div class="pl-bar-wrap" title="Poměr realizovaného a nerealizovaného P/L"><div class="pl-bar-seg" style="width:${realPct.toFixed(1)}%;background:${realTotalBase>=0?'var(--green)':'var(--red)'}"></div><div class="pl-bar-seg" style="width:${unrealPct.toFixed(1)}%;background:${unrealTotalBase>=0?'#38bdf8':'#fb7185'}"></div></div>`:''}<div class="sub" style="margin-top:6px">${hasUnrealBase?`Nereal. v ${baseCurrency}: <b class="${unrealTotalBase>=0?'positive':'negative'}">${unrealTotalBase>=0?'+':''}${money(unrealTotalBase,baseCurrency)}</b>`:'FIFO, po měnách'}</div><div class="pl-return"><div class="pl-return-head"><span></span><span>Celkem</span><span>YTD</span><span>XIRR p.a.</span></div>${returnRows}</div><div class="pl-return-note">Procentní výnos je vztažený k nákladovému základu. Řádek Celkem zahrnuje i dividendy. XIRR p.a. se počítá v CZK za celé portfolio a až po roce historie. YTD se počítá od začátku roku; pro přesný výsledek je potřeba načtená cenová historie všech pozic.</div></div><div class="card"><div class="label">Transakce</div><div class="value">${activeTx.length}</div><div class="sub">V tomto portfoliu</div></div>`;
   
   const allocationItems=[
     ...h.filter(x=>x.marketBase!==null&&x.marketBase>0).map(x=>({...x,kind:'investment'})),
@@ -2346,7 +2358,7 @@ function buildHistoryTimeline(onlyTicker=null){
   const fxAt=(c,d)=>{
     if(c==='CZK')return 1;
     if(d===today){const live=getRateToCZK(c);if(live>0)return live;}
-    if(!(c in fxL))fxL[c]=makeLookup(histData.fx[c]?.series);
+    if(!(c in fxL))fxL[c]=makeLookup(histData.fx[c]?.series,1);
     const v=fxL[c](d);
     return v>0?v:(getRateToCZK(c)||0);
   };
@@ -2357,7 +2369,9 @@ function buildHistoryTimeline(onlyTicker=null){
   let ccAssets={},cCost={},cDates=[],ci=0,cCur=0,cReal=0;
   if(hasCrypto){const cc=cryptoCalc();cc.assets.forEach(a=>ccAssets[a.asset]=a);cCost=cryptoCostByDate();cDates=Object.keys(cCost).sort();}
   const cNom=hasCrypto?cryptoNominalCurrency():'CZK';
+  const divs=dividendsCZK(onlyTicker);let di=0,divCum=0,adj=0,prevA=0;
   for(let d=start;d<=today;d=addDaysISO(d,1)){
+    while(di<divs.length&&divs[di].date<=d)divCum+=divs[di++].v;
     while(ti<txs.length&&String(txs[ti].date).slice(0,10)<=d){
       const t=txs[ti++],c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0;
       const st=state[t.ticker]||(state[t.ticker]={qty:0});
@@ -2373,9 +2387,20 @@ function buildHistoryTimeline(onlyTicker=null){
       const h=histData.prices[tk];
       let price,cur;
       if(h&&h.series&&h.series.length){
-        if(!pxL[tk])pxL[tk]=makeLookup(h.series,5);
-        if(d<h.series[0][0]){price=st.lastPx;cur=st.lastCur;} // před začátkem načtené řady neplatí zpětně první cena řady
-        else{price=pxL[tk](d);cur=h.currency;}
+        if(!pxL[tk]){
+          // Známé body: ceny transakcí před začátkem řady, načtená řada a dnešní cena. Mezery se spojují lineárně.
+          const pts=new Map(),first=h.series[0][0],last=h.series[h.series.length-1][0];
+          const toH=(px,c,day)=>{if(c===h.currency)return px;const a=fxAt(c,day),b=fxAt(h.currency,day);return a>0&&b>0?px*a/b:0;};
+          txs.forEach(t=>{const day=String(t.date).slice(0,10),px=+t.price;if(t.ticker===tk&&day<first&&px>0){const v=toH(px,(t.currency||'USD').toUpperCase(),day);if(v>0)pts.set(day,v);}});
+          h.series.forEach(x=>pts.set(x[0],x[1]));
+          let px=0,c=h.currency;const coin=cAsset[tk]&&ccAssets[cAsset[tk]];
+          if(coin){const q=cryptoPriceOf(coin);px=q.price;c=cNom;}else if(prices[tk]){px=+prices[tk].price;c=(prices[tk].currency||c).toUpperCase();}
+          if(px>0&&today>last){const v=toH(px,c,today);if(v>0)pts.set(today,v);}
+          pxL[tk]=makeLookup([...pts.entries()].sort((a,b)=>a[0].localeCompare(b[0])),1);
+        }
+        price=pxL[tk](d);cur=h.currency;
+        if(d<h.series[0][0]&&!(price>0)){price=st.lastPx;cur=st.lastCur;}
+        else if(d<h.series[0][0]&&!txs.some(t=>t.ticker===tk&&+t.price>0&&String(t.date).slice(0,10)<h.series[0][0])){price=st.lastPx;cur=st.lastCur;}
       }else{
         if(!pseudo[tk])pseudo[tk]=buildPseudoSeries(tk,txs,today);
         price=pseudo[tk].look(d);cur=pseudo[tk].cur;estimated.add(tk);
@@ -2386,13 +2411,13 @@ function buildHistoryTimeline(onlyTicker=null){
       else if(d===today){const q=prices[tk];if(q&&q.price>0){price=q.price;cur=(q.currency||cur).toUpperCase();}}
       value+=qtyNow*(price||0)*fxAt(cur,d);
     }
-    if(hasCrypto){while(ci<cDates.length&&cDates[ci]<=d){const z=cCost[cDates[ci++]];cCur=z.c;cReal=z.r;}}
+    if(hasCrypto){while(ci<cDates.length&&cDates[ci]<=d){const z=cCost[cDates[ci++]];cCur=z.c;cReal=z.r;adj+=(z.a-prevA)*fxAt(cNom,d);prevA=z.a;}}
     const cryptoCost=hasCrypto?cCur*fxAt(cNom,d):undefined;
     // Krypto: investováno pro výpočet zisku/výnosů = pořizovací cena − realizovaný zisk (= nákupy − tržby spárované s držbou),
     // takže value − invested = realizovaný + nerealizovaný zisk a prodeje bez nakoupené držby (přesuny do hw peněženky) zisk neovlivní.
     const investedFlow=hasCrypto?investedS+(cCur-cReal)*fxAt(cNom,d):invested;
     const investedShown=hasCrypto?Math.max(0,investedS)+cryptoCost:Math.max(0,invested);
-    if(d>=cap)rows.push({date:d,value,invested:investedFlow,buys,investedShown,cryptoCost});
+    if(d>=cap)rows.push({date:d,value,invested:investedFlow,buys,investedShown,cryptoCost,div:divCum,adj});
   }
   // Uzavřená pozice: graf končí dnem posledního prodeje (dál už není co zobrazovat).
   if(onlyTicker&&state[onlyTicker]&&state[onlyTicker].qty<1e-10){
@@ -2436,11 +2461,10 @@ function renderMonthlyReturns(allRows){
   if(!allRows||allRows.length<2){el.innerHTML='';return;}
   const MN=['led','úno','bře','dub','kvě','čvn','čvc','srp','zář','říj','lis','pro'];
   const months={},years={};
-  let prev=allRows[0];
+  let prev={value:0,invested:0};
   const firstKey=allRows[0].date.slice(0,7);
-  for(let i=1;i<allRows.length;i++){
-    const r=allRows[i],flow=r.invested-prev.invested;
-    const f=prev.value>0?Math.max(0.000001,(r.value-flow)/prev.value):1;
+  for(let i=0;i<allRows.length;i++){
+    const r=allRows[i],f=twrFactor(prev,r);
     const mk=r.date.slice(0,7),yk=r.date.slice(0,4);
     months[mk]=(months[mk]||1)*f;years[yk]=(years[yk]||1)*f;
     prev=r;
@@ -2456,7 +2480,7 @@ function renderMonthlyReturns(allRows){
     const tds=MN.map((_,m)=>{const k=y+'-'+String(m+1).padStart(2,'0');return cell(months[k]??null,k===firstKey?' part':'');}).join('');
     return `<tr><td class="yr">${y}</td>${tds}${cell(years[y],' tot')}</tr>`;
   }).join('');
-  el.innerHTML=`<div class="panelhead" style="margin-top:22px"><h2 style="font-size:16px">Měsíční a roční změna portfolia</h2><span class="pill">% · očištěno o vklady</span></div><div class="mret-wrap"><table class="mret"><thead><tr><th></th>${MN.map(m=>`<th>${m}</th>`).join('')}<th>Rok</th></tr></thead><tbody>${body}</tbody></table></div><p class="hint">Procentní změna hodnoty pozic za měsíc je očištěna o nákupy a prodeje (časově vážený výnos, počítaný z denních hodnot), takže nezkresluje vklady. Roční změna je složením měsíčních výnosů. První měsíc historie (kurzíva) a aktuální měsíc mohou být neúplné.</p>`;
+  el.innerHTML=`<div class="panelhead" style="margin-top:22px"><h2 style="font-size:16px">Měsíční a roční změna portfolia</h2><span class="pill">% · očištěno o vklady, vč. dividend</span></div><div class="mret-wrap"><table class="mret"><thead><tr><th></th>${MN.map(m=>`<th>${m}</th>`).join('')}<th>Rok</th></tr></thead><tbody>${body}</tbody></table></div><p class="hint">Procentní změna hodnoty pozic za měsíc je očištěna o nákupy a prodeje (časově vážený výnos, počítaný z denních hodnot), takže nezkresluje vklady. Roční změna je složením měsíčních výnosů. První měsíc historie (kurzíva) a aktuální měsíc mohou být neúplné.</p>`;
 }
 
 function renderHistoryTab(targetId='histChart',metricOverride=null){
@@ -2489,7 +2513,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   const first=rows[0],last=rows.at(-1);
   const invShown=r=>r.investedShown??Math.max(0,r.invested);
   const invLabel=first.cryptoCost!==undefined?(activePortfolio==='CRYPTO'?'Pořizovací cena':'Investováno (krypto: pořiz. cena)'):'Čistě investováno';
-  const profitOf=r=>r.value-r.invested,pctOf=r=>r.buys>0?profitOf(r)/r.buys*100:0;
+  const profitOf=r=>r.value-r.invested+(r.div||0),pctOf=r=>r.buys>0?profitOf(r)/r.buys*100:0;
   const dProfit=profitOf(last)-profitOf(first),dValue=last.value-first.value;
   const sg=v=>v>0?'+':'';
   const cls=v=>v>0?'positive':v<0?'negative':'';
@@ -2498,7 +2522,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   if(cardsEl)cardsEl.innerHTML=
     card(posSel?'Hodnota pozice':'Hodnota pozic',money(conv(last.value),baseCurrency),posSel?esc(posSel)+' · '+last.date:last.date)+
     card(invLabel,money(conv(invShown(last)),baseCurrency),last.cryptoCost!==undefined?(activePortfolio==='CRYPTO'?'průměrná nákupní cena držených pozic':'akcie: nákupy − tržby · krypto: pořizovací cena'):'nákupy − tržby z prodejů')+
-    card('Zisk celkem',sg(profitOf(last))+money(conv(profitOf(last)),baseCurrency),sg(pctOf(last))+fmt(pctOf(last),2)+' % z nakoupeného',cls(profitOf(last)))+
+    card(last.div>0?'Zisk celkem vč. dividend':'Zisk celkem',sg(profitOf(last))+money(conv(profitOf(last)),baseCurrency),sg(pctOf(last))+fmt(pctOf(last),2)+' % z nakoupeného',cls(profitOf(last)))+
     card('Změna zisku za období',sg(dProfit)+money(conv(dProfit),baseCurrency),`${first.date} → ${last.date}`,cls(dProfit));
 
   let comparisonByDate={};
@@ -2510,13 +2534,11 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
     let cumulative=1,prev=null;
     rows.forEach((r,i)=>{
       if(i===0){comparisonByDate[r.date]={portfolio:0};prev=r;return;}
-      const flow=r.invested-prev.invested;
-      const daily=prev.value>0?(r.value-flow)/prev.value:1;
-      cumulative*=Math.max(0.000001,daily);
+      cumulative*=twrFactor(prev,r);
       comparisonByDate[r.date]={portfolio:(cumulative-1)*100};
       prev=r;
     });
-    const spSeries=histData.sp500?.series||[],spAt=makeLookup(spSeries);
+    const spSeries=histData.sp500?.series||[],spAt=makeLookup(spSeries,1);
     const baseSp=spAt(rows[0]?.date);
     rows.forEach((r,i)=>{
       const px=spAt(r.date);
@@ -2532,16 +2554,19 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
   const endVal=data.at(-1)[defs[0].k];
   defs.forEach(d=>{if(!d.color)d.color=endVal>=0?'#3ad39b':'#ff7884';});
   const isPct=metric==='pct'||metric==='compare';
-  const W=760,H=260,L=72,R=16,T=14,B=30,iw=W-L-R,ih=H-T-B,n=data.length;
+  const W=isOv&&root.clientWidth>0?Math.max(300,Math.min(1200,root.clientWidth)):760,narrow=W<520,H=260,L=narrow?48:72,R=narrow?8:16,T=14,B=30,iw=W-L-R,ih=H-T-B,n=data.length;
   const vals=defs.flatMap(d=>data.map(p=>p[d.k]).filter(v=>Number.isFinite(v)));
   if(!vals.length){root.innerHTML='<div class="empty">Pro srovnání nejsou dostupná data.</div>';return;}
   if(metric!=='value')vals.push(0);
   const mn=Math.min(...vals),mx=Math.max(...vals),pad=(mx-mn)*.1||Math.max(Math.abs(mx)*.05,1);
-  let lo=mn-pad;const hi=mx+pad;
+  let lo=mn-pad,hi=mx+pad;
   if(metric==='value')lo=Math.max(0,lo);
+  // Zaokrouhlené hodnoty na ose Y
+  const raw=(hi-lo)/4||1,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=([1,2,2.5,5,10].find(m=>m*mag>=raw)||10)*mag;
+  lo=Math.floor(lo/step)*step;hi=Math.ceil(hi/step)*step;
   const x=i=>L+(n===1?iw/2:i/(n-1)*iw),y=v=>T+(hi-v)/(hi-lo||1)*ih;
-  const tick=v=>isPct?fmt(v,1)+' %':(Math.abs(v)>=10000?(v/1000).toLocaleString('cs-CZ',{maximumFractionDigits:0})+'k':fmt(v,0));
-  const grid=[0,1,2,3,4].map(i=>{const v=lo+(hi-lo)*i/4;return `<line class="history-grid" x1="${L}" y1="${y(v).toFixed(1)}" x2="${W-R}" y2="${y(v).toFixed(1)}"/><text class="history-axis" x="${L-8}" y="${(y(v)+4).toFixed(1)}" text-anchor="end">${tick(v)}</text>`;}).join('');
+  const tick=v=>isPct?fmt(v,1)+' %':(Math.abs(v)>=10000?(v/1000).toLocaleString('cs-CZ',{maximumFractionDigits:1})+'k':fmt(v,0));
+  const grid=Array.from({length:Math.round((hi-lo)/step)+1},(_,i)=>{const v=lo+step*i;return `<line class="history-grid" x1="${L}" y1="${y(v).toFixed(1)}" x2="${W-R}" y2="${y(v).toFixed(1)}"/><text class="history-axis" x="${L-8}" y="${(y(v)+4).toFixed(1)}" text-anchor="end">${tick(v)}</text>`;}).join('');
   const zero=(metric!=='value'&&lo<0&&hi>0)?`<line x1="${L}" x2="${W-R}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="#7d93b5" stroke-dasharray="3 3"/>`:'';
   const base=metric==='value'?T+ih:y(Math.min(Math.max(0,lo),hi));
   const lines=defs.map(d=>{
@@ -2556,7 +2581,7 @@ function renderHistoryTab(targetId='histChart',metricOverride=null){
     return `<polygon points="${x(0).toFixed(1)},${floorY} ${top} ${x(n-1).toFixed(1)},${floorY}" fill="${CASH_COLOR}" fill-opacity=".38"/><polyline points="${top}" fill="none" stroke="${CASH_COLOR}" stroke-width="1.6" stroke-linejoin="round"/>`;
   })():'';
   const cashLegend=cashOn?`<span style="display:inline-flex;align-items:center;gap:6px;margin-right:14px"><i style="width:14px;height:10px;border-radius:2px;background:${CASH_COLOR};opacity:.55;display:inline-block"></i>Hotovost (spodní vrstva) · ${money(data.at(-1).cash,baseCurrency)}</span>`:'';
-  const idxs=[...new Set(n<2?[0]:[0,.25,.5,.75,1].map(f=>Math.round(f*(n-1))))];
+  const idxs=[...new Set(n<2?[0]:(narrow?[0,.5,1]:[0,.25,.5,.75,1]).map(f=>Math.round(f*(n-1))))];
   const xl=idxs.map((i,k)=>`<text class="history-axis" x="${x(i).toFixed(1)}" y="${H-8}" text-anchor="${k===0?'start':k===idxs.length-1&&idxs.length>1?'end':'middle'}">${data[i].date}</text>`).join('');
   const dots=defs.map(d=>`<circle class="hcDot" r="4.5" fill="${d.color}" stroke="#0b1728" stroke-width="1.5" style="opacity:0"/>`).join('');
   const legend=defs.map(d=>{const suffix=metric==='compare'?' · '+sg(data.at(-1)[d.k]||0)+fmt(data.at(-1)[d.k]||0,2)+' %':'';return `<span style="display:inline-flex;align-items:center;gap:6px;margin-right:14px"><i style="width:14px;height:3px;border-radius:2px;background:${d.color};display:inline-block"></i>${d.name}${suffix}</span>`;}).join('');
@@ -2714,6 +2739,10 @@ function updateDonutHighlight(){
   slices.forEach((el,i)=>{
     el.classList.toggle('active',selectedDonutIdx===i);
   });
+  // Obrys vybrané výseče se kreslí navrch, jinak sousední výseče překryjí polovinu boční čáry.
+  document.querySelector('#allocation .donut-outline')?.remove();
+  const sel=slices[selectedDonutIdx];
+  if(sel){const o=sel.cloneNode(false);o.setAttribute('class','donut-outline');o.removeAttribute('onclick');sel.parentNode.appendChild(o);}
   legends.forEach((el,i)=>{
     el.classList.toggle('active',selectedDonutIdx===i);
   });
@@ -2815,11 +2844,19 @@ function renderAllocation(h,total){
     const idx=calc().holdings.findIndex(a=>a.ticker===(x.key||x.ticker));
     return COLORS[(idx<0?i:idx)%COLORS.length];
   };
+  // Barvu měníme jen tehdy, když by se vedle sebe sešly dvě stejné (i poslední s první v koláči).
+  const sliceColors=[];
+  list.forEach((x,i)=>{
+    let c=colorFor(x,i);
+    const prev=sliceColors[i-1],first=i>0&&i===list.length-1?sliceColors[0]:null;
+    if(c===prev||c===first)c=COLORS.find(n=>n!==prev&&n!==sliceColors[i-2]&&n!==first)||c;
+    sliceColors.push(c);
+  });
 
   lastAllocationData=list.map((x,i)=>({
     ...x,
     share:pct(x.marketBase,pricedTotal),
-    color:colorFor(x,i)
+    color:sliceColors[i]
   }));
 
   if(selectedDonutIdx!==null && selectedDonutIdx>=lastAllocationData.length){
@@ -2834,7 +2871,7 @@ function renderAllocation(h,total){
       const rows=open?x.children.map(c=>`<div class="legendsub"><span>${esc(c.ticker)}</span><span>${fmt(pct(c.marketBase,pricedTotal),2)} %</span><span>${money(c.marketBase,baseCurrency)}</span></div>`).join(''):'';
       return `<div class="legenditem legend-other${selectedDonutIdx===i?' active':''}" role="button" tabindex="0" aria-expanded="${open}" onclick="selectDonutSlice(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectDonutSlice(${i})}" title="Klikněte pro ${open?'sbalení':'rozbalení'}"><span class="swatch" style="background:${x.color}"></span><div class="legendcopy"><div class="legendtop"><b>${open?'▾':'▸'} Ostatní (${x.count})</b><small>${fmt(x.share,2)} %</small></div><div class="legendbar"><span style="width:${Math.max(x.share,0.5)}%;background:${x.color}"></span></div><small>${money(x.marketBase,baseCurrency)} · pozice pod 1 %</small></div></div>`+(open?`<div class="legendsubs">${rows}</div>`:'');
     }
-    return `<div class="legenditem${selectedDonutIdx===i?' active':''}" onclick="selectDonutSlice(${i})" title="Klikněte pro zvýraznění: ${money(x.marketBase,baseCurrency)} (${fmt(x.share,2)} %)"><span class="swatch" style="background:${x.color}"></span><div class="legendcopy"><div class="legendtop"><b>${esc(x.ticker)}</b> <span class="asset-badge ${badgeClass}">${badgeMap[x.assetType]||'Akcie'}</span><small>${fmt(x.share,2)} %</small></div><div class="legendbar"><span style="width:${Math.max(x.share,0.5)}%;background:${x.color}"></span></div><small>${money(x.marketBase,baseCurrency)}${x.market&&x.currency!==baseCurrency?` · ${money(x.market,x.currency)}`:''}${subCount}</small></div></div>`;
+    return `<div class="legenditem${selectedDonutIdx===i?' active':''}" onclick="selectDonutSlice(${i})" title="Klikněte pro zvýraznění: ${money(x.marketBase,baseCurrency)} (${fmt(x.share,2)} %)"><span class="swatch" style="background:${x.color}"></span><div class="legendcopy"><div class="legendtop"><b>${esc(x.ticker)}</b><span class="legend-meta"><span class="asset-badge ${badgeClass}">${badgeMap[x.assetType]||'Akcie'}</span><small>${fmt(x.share,2)} %</small></span></div><div class="legendbar"><span style="width:${Math.max(x.share,0.5)}%;background:${x.color}"></span></div><small>${money(x.marketBase,baseCurrency)}${x.market&&x.currency!==baseCurrency?` · ${money(x.market,x.currency)}`:''}${subCount}</small></div></div>`;
   }).join('');
 
   if(allocationViewMode==='treemap'){
@@ -3511,7 +3548,7 @@ function cryptoCalc(onStep){
     }
     else if(k==='income'){s.qty+=q;s.cost+=val;s.income+=val;income+=val;}
     else if(k==='transfer_in'){s.qty+=q;s.cost+=val;}
-    else if(k==='transfer_out'){const cov=q>0?Math.min(1,s.qty/q):0;s.cost=Math.max(0,s.cost-avg*q*cov);s.qty=Math.max(0,s.qty-q);}
+    else if(k==='transfer_out'){const cov=q>0?Math.min(1,s.qty/q):0,mv=(t.subtotal||t.total||q*t.price||0)*cov;if(mv>0)s.adj=(s.adj||0)+mv-avg*q*cov;s.cost=Math.max(0,s.cost-avg*q*cov);s.qty=Math.max(0,s.qty-q);}
     else if(k==='mig_out'){const cov=q>0?Math.min(1,s.qty/q):0;carry=avg*q*cov;s.cost=Math.max(0,s.cost-carry);s.qty=Math.max(0,s.qty-q);}
     else if(k==='mig_in'){s.qty+=q;s.cost+=(carry!==null?carry:val);carry=null;}
     if(onStep)onStep(String(t.ts).slice(0,10),st);
@@ -3524,7 +3561,7 @@ function cryptoCalc(onStep){
 // takže poslední bod grafu přesně odpovídá „Investováno“ v tabulce.
 function cryptoCostByDate(){
   const m={};
-  cryptoCalc((d,st)=>{let c=0,r=0;for(const k in st){if(st[k].qty>=1e-9)c+=st[k].cost;r+=st[k].realized;}m[d]={c,r};});
+  cryptoCalc((d,st)=>{let c=0,r=0,rc=0,a=0;for(const k in st){if(st[k].qty>=1e-9)c+=st[k].cost;r+=st[k].realized;rc+=st[k].realizedCost;a+=st[k].adj||0;}m[d]={c,r,rc,a};});
   return m;
 }
 function cryptoNominalCurrency(){
@@ -5300,28 +5337,49 @@ function xirr(fl){
   for(let i=0;i<200;i++){const m=(lo+hi)/2,fm=f(m);if(flo*fm<=0)hi=m;else{lo=m;flo=fm;}}
   return(lo+hi)/2;
 }
-function flows(only){
-  const out=[],U=s=>String(s).toUpperCase();
-  getFilteredTransactions().filter(t=>!only||U(t.ticker)===U(only)).forEach(t=>{
-    const c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0,r=czk(c,t.date),ts=new Date(String(t.date).slice(0,10)+'T12:00:00').getTime();
-    if(t.type==='BUY')out.push({t:ts,a:-(q*p+f)*r});else if(t.type==='SELL')out.push({t:ts,a:(q*p-f)*r});
-  });
-  divPortList().filter(d=>!only||U(d.ticker)===U(only)).forEach(d=>out.push({t:new Date(String(d.date).slice(0,10)+'T12:00:00').getTime(),a:divNet(d)*czk((d.currency||'CZK').toUpperCase(),d.date)}));
+function flows(only,isC){
+  const out=[],U=x=>String(x).toUpperCase(),at=d=>new Date(String(d).slice(0,10)+'T12:00:00').getTime();
+  if(!isC){
+    getFilteredTransactions().filter(t=>!t.virtual&&(!only||U(t.ticker)===U(only))).forEach(t=>{
+      const c=(t.currency||'USD').toUpperCase(),q=+t.quantity||0,p=+t.price||0,f=+t.fees||0,r=czk(c,t.date);
+      if(t.type==='BUY')out.push({t:at(t.date),a:-(q*p+f)*r});else if(t.type==='SELL')out.push({t:at(t.date),a:(q*p-f)*r});
+    });
+    dividendsCZK(only).forEach(d=>out.push({t:at(d.date),a:d.v}));
+  }
+  if((isC||!only)&&(activePortfolio==='ALL'||activePortfolio==='CRYPTO')){
+    const nom=cryptoNominalCurrency(),have={};
+    cryptoTx.map(o=>({t:cryptoNormTx(cryptoView(o,nom),nom),k:cryptoKind(o)}))
+      .sort((a,b)=>String(a.t.ts).localeCompare(String(b.t.ts)))
+      .forEach(({t,k})=>{
+        const isIn=['buy','conv_in','income','transfer_in','mig_in'].includes(k),isOut=['sell','conv_out','transfer_out','mig_out'].includes(k);
+        if((!isIn&&!isOut)||(only&&t.asset!==only))return;
+        const q=Math.abs(+t.qty)||0,h=have[t.asset]||0,cov=isOut&&q>0?Math.min(1,h/q):1;
+        have[t.asset]=Math.max(0,h+(isIn?q:-q));
+        if(k==='income'||k==='mig_in'||k==='mig_out')return;
+        const v=(['buy','conv_in','sell','conv_out'].includes(k)?+t.total:+(t.subtotal||t.total||q*t.price))||0;
+        out.push({t:at(t.ts),a:(isIn?-v:v*cov)*czk(nom,String(t.ts).slice(0,10))});
+      });
+  }
   return out;
 }
+// XIRR jen pro historii aspoň jeden rok, kratší období by roční přepočet silně zkreslil.
+const xirrYear=fl=>fl.length&&Math.min(...fl.map(f=>f.t))<=Date.now()-365*DAY?xirr(fl):null;
+window.pt2Xirr=()=>{
+  const H=calc().holdings;if(H.some(h=>h.marketCZK==null))return null;
+  const x=xirrYear([...flows(),{t:Date.now(),a:H.reduce((s,h)=>s+h.marketCZK,0)}]);return x==null?null:x*100;
+};
 window.pt2Perf=function(){
   const el=$('perfBody');if(!el)return;
   const H=calc().holdings,term=H.reduce((s,x)=>s+(x.marketCZK||0),0),now=Date.now();
-  const x=xirr([...flows(),{t:now,a:term}]);
+  const x=xirrYear([...flows(),{t:now,a:term}]);
   let rows=[];try{rows=buildHistoryTimeline().rows||[];}catch(e){}
-  const dv={};divPortList().forEach(d=>{const k=String(d.date).slice(0,10);dv[k]=(dv[k]||0)+divNet(d)*czk((d.currency||'CZK').toUpperCase(),d.date);});
-  const twr=from=>{let g=1,n=0;for(let i=1;i<rows.length;i++){if(rows[i].date<from)continue;const v0=rows[i-1].value;if(v0<1)continue;const r=(rows[i].value-(rows[i].invested-rows[i-1].invested)+(dv[rows[i].date]||0))/v0-1;if(Math.abs(r)<.5){g*=1+r;n++;}}return n?g-1:null;};
-  const all=twr('0'),days=rows.length?(now-new Date(rows[0].date+'T12:00:00'))/DAY:0,ann=all!=null&&days>30?Math.pow(1+all,365/days)-1:null;
+  const twr=from=>{let g=1,n=0,p={value:0,invested:0};rows.forEach(r=>{if(r.date>=from){g*=twrFactor(p,r);n++;}p=r;});return n?g-1:null;};
+  const all=twr('0'),days=rows.length?(now-new Date(rows[0].date+'T12:00:00'))/DAY:0,ann=all!=null&&days>=365?Math.pow(1+all,365/days)-1:null;
   const y=new Date().getFullYear()+'-01-01',m12=localISODate(new Date(now-365*DAY));
   const card=(l,v,s)=>`<div class="card"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${s}</div></div>`;
-  const pos=H.filter(h=>h.marketCZK>0).map(h=>({h,x:xirr([...flows(h.ticker),{t:now,a:h.marketCZK}])})).sort((a,b)=>(b.x??-9)-(a.x??-9));
+  const pos=H.filter(h=>h.marketCZK>0).map(h=>({h,x:xirrYear([...flows(h.ticker,h.portfolio===CRYPTO_PORTFOLIO_ID),{t:now,a:h.marketCZK}])})).sort((a,b)=>(b.x??-9)-(a.x??-9));
   el.innerHTML=`<div class="cards">${card('XIRR (peněžně vážený)',pc(x),'p.a., v CZK, vč. dividend')}${card('TWR celkem',pc(all),ann!=null?'p.a. '+fmt(ann*100,1)+' %':'—')}${card('TWR od 1. 1.',pc(twr(y)),'cenový + dividendy')}${card('TWR 12 měsíců',pc(twr(m12)),'')}</div>`
-   +'<h3 style="margin:16px 0 8px">XIRR podle pozic</h3>'+tbl(['Pozice','Hodnota','XIRR p.a.'],pos.map(r=>tr([esc(dispName(r.h.ticker)),money(r.h.marketBase),pc(r.x)])));
+   +'<h3 style="margin:16px 0 8px">XIRR podle pozic</h3><p class="hint">Zobrazuje se až po roce od prvního nákupu.</p>'+tbl(['Pozice','Hodnota','XIRR p.a.'],pos.map(r=>tr([esc(dispName(r.h.ticker)),money(r.h.marketBase),pc(r.x)])));
 };
 
 /* --- Daňový asistent --- */
@@ -5392,11 +5450,40 @@ function lotsFor(){
   const M={};Object.values(A).forEach(a=>a.forEach(l=>(M[l.tk]??(M[l.tk]=[])).push(l)));
   Object.values(M).forEach(a=>a.sort((x,y)=>x.date.localeCompare(y.date)));return M;
 }
-const lots=()=>LOTC||(LOTC=lotsFor());
+// Krypto loty (FIFO) ze všech pohybů; migrace tokenu zachovává původní datum nabytí.
+function addCryptoLots(M){
+  if(activePortfolio!=='ALL'&&activePortfolio!=='CRYPTO')return M;
+  const nom=cryptoNominalCurrency(),ord={mig_out:0,sell:2,conv_out:2,transfer_out:2,mig_in:3};
+  let carry=[];
+  const away={}; // odesláno do vlastní peněženky: návrat není nové nabytí
+  cryptoTx.map(o=>({t:cryptoNormTx(cryptoView(o,nom),nom),k:cryptoKind(o)}))
+    .sort((a,b)=>String(a.t.ts).localeCompare(String(b.t.ts))||(ord[a.k]??1)-(ord[b.k]??1))
+    .forEach(({t,k})=>{
+      let q=Math.abs(+t.qty)||0;if(!q||CRYPTO_FIAT.includes(t.asset))return;
+      const key='cx:'+t.asset,a=M[key]??(M[key]=[]),date=String(t.ts).slice(0,10);
+      const val=['buy','conv_in'].includes(k)?+t.total:+(t.subtotal||t.total);
+      const add=(qty,unit,d)=>a.push({tk:t.asset,qty,unit,cur:nom,date:d});
+      if(k==='transfer_out'){away[t.asset]=(away[t.asset]||0)+q;return;}
+      if(k==='transfer_in'){const back=Math.min(q,away[t.asset]||0);if(back>0){away[t.asset]-=back;q-=back;}if(q<1e-8)return;}
+      if(['buy','conv_in','income','transfer_in'].includes(k))add(q,(val||0)/q,date);
+      else if(['sell','conv_out','mig_out'].includes(k)){
+        let r=q;const used=[];
+        while(r>1e-10&&a.length){const l=a[0],x=Math.min(r,l.qty);used.push({...l,qty:x});l.qty-=x;r-=x;if(l.qty<1e-10)a.shift();}
+        if(k==='mig_out')carry=used;
+      }else if(k==='mig_in'){
+        const total=carry.reduce((s,l)=>s+l.qty,0);
+        if(total>0)carry.forEach(l=>add(q*l.qty/total,l.qty*l.unit/(q*l.qty/total),l.date));else add(q,(val||0)/q,date);
+        carry=[];
+      }
+    });
+  return M;
+}
+const lotKey=h=>h.portfolio===CRYPTO_PORTFOLIO_ID?'cx:'+h.ticker:h.ticker;
+const lots=()=>LOTC||(LOTC=addCryptoLots(lotsFor()));
 const age=d=>{const y=Math.floor(d/365.25),m=Math.floor((d-y*365.25)/30.44);return y>0?`${y} r ${m} m`:m>0?`${m} m`:`${Math.floor(d)} d`;};
 const passed=d=>iso()>addYearsISO(d,3),days=d=>(Date.now()-new Date(d+'T12:00:00'))/DAY;
 window.holdCell=h=>{
-  const L=lots()[h.ticker]||[];if(!L.length)return '<td>—</td>';
+  const L=lots()[lotKey(h)]||[];if(!L.length)return '<td>—</td>';
   let w=0,a=0,ok=0;L.forEach(l=>{const c=l.qty*l.unit*(getRateToCZK(l.cur)||1);w+=c;a+=c*days(l.date);if(passed(l.date))ok++;});
   const d=w>0?a/w:0,g=d>1095.75;
   return `<td><span class="${g?'asset-badge badge-etf':''}" title="Průměr vážený nákladem. Zeleně = přes 3 roky (časový test)">${age(d)}${g?' ✓':''}</span><small class="muted" style="display:block">${ok}/${L.length} lotů nad 3 r</small></td>`;
@@ -5404,7 +5491,7 @@ window.holdCell=h=>{
 function collapse(tr){while(tr.nextElementSibling?.classList.contains('lotrow'))tr.nextElementSibling.remove();tr.classList.remove('open');}
 function expand(tr){
   const tk=tr.dataset.tk,h=calc().holdings.find(x=>x.ticker===tk);if(!h)return;const cols=orderedHoldCols(true);
-  tr.insertAdjacentHTML('afterend',(lots()[tk]||[]).map(l=>{
+  tr.insertAdjacentHTML('afterend',(lots()[lotKey(h)]||[]).map(l=>{
     const u=convAmt(l.unit,l.cur,h.currency),cost=l.qty*u,mk=h.price>0?l.qty*h.price:null,mb=mk!==null&&h.market>0?mk*h.marketBase/h.market:null,pl=mk===null?null:mk-cost,pp=pl===null||!cost?null:pl/cost*100,cls=pl===null?'':pl>=0?'positive':'negative',ok=passed(l.date);
     const c={ticker:`<td style="padding-left:26px"><small class="muted">↳ nákup ${esc(l.date)}</small></td>`,qty:`<td>${fmt(l.qty,6)}</td>`,avg:`<td>${fmt(u,2)} ${esc(h.currency)}</td>`,cost:`<td>${money(cost,h.currency)}</td>`,price:`<td>${h.price>0?fmt(h.price,2):'—'}</td>`,market:`<td>${mk===null?'—':money(mk,h.currency)}</td>`,marketBase:`<td>${mb===null?'—':money(mb,baseCurrency)}</td>`,unreal:`<td class="${cls}">${pl===null?'—':money(pl,h.currency)}</td>`,unrealPct:`<td class="${cls}">${pp===null?'—':(pp>=0?'+':'')+fmt(pp,2)+' %'}</td>`,hold:`<td><span class="${ok?'asset-badge badge-etf':''}">${age(days(l.date))}${ok?' ✓':''}</span></td>`};
     return `<tr class="lotrow" style="background:var(--inner)">${cols.map(x=>c[x[0]]||'<td></td>').join('')}</tr>`;}).join(''));
